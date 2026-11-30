@@ -105,8 +105,27 @@ export function StudyCoachChat({
     normalizeAiMemory(preferences.aiMemory)
   );
 
-  const messagesEndRef = React.useRef<HTMLDivElement>(null);
+  const messagesContainerRef = React.useRef<HTMLDivElement>(null);
+  const isAtBottomRef = React.useRef<boolean>(true);
   const msgCounterRef = React.useRef<number>(0);
+
+  const scrollMessagesContainerToBottom = React.useCallback((behavior: ScrollBehavior = "auto") => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    // Scroll HANYA kontainer chat internal agar viewport halaman utama (window) tidak ikut turun
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior,
+    });
+  }, []);
+
+  const handleContainerScroll = React.useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    isAtBottomRef.current = distanceFromBottom < 80;
+  }, []);
 
   React.useEffect(() => {
     setActiveMode(preferences.aiMode || "COACH");
@@ -156,9 +175,18 @@ export function StudyCoachChat({
 
   const currentMessages = histories[activeMode];
 
+  // Ketika mode berganti, posisikan ulang ke pesan terbaru di dalam kotak chat saja
   React.useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [currentMessages, isLoading, activeMode]);
+    isAtBottomRef.current = true;
+    scrollMessagesContainerToBottom("auto");
+  }, [activeMode, scrollMessagesContainerToBottom]);
+
+  // Saat pesan baru masuk / streaming, ikuti ke bawah HANYA jika user memang di bawah
+  React.useEffect(() => {
+    if (isAtBottomRef.current) {
+      scrollMessagesContainerToBottom("auto");
+    }
+  }, [currentMessages, isLoading, scrollMessagesContainerToBottom]);
 
   const handleEnableConsent = async () => {
     setIsConsentUpdating(true);
@@ -179,10 +207,10 @@ export function StudyCoachChat({
 
   const handleSwitchMode = async (mode: AiPersonaModeType) => {
     if (mode === activeMode || isLoading) return;
+    isAtBottomRef.current = true;
     setActiveMode(mode);
     try {
       await updateStudyPreferencesAction({ aiMode: mode });
-      onPreferencesUpdated?.();
     } catch {
       // Tetap izinkan pratinjau mode di sesi client bila View-As memblokir mutasi DB
     }
@@ -192,6 +220,7 @@ export function StudyCoachChat({
     async (textToSend?: string) => {
       const text = (textToSend || input).trim();
       if (!text || isLoading) return;
+      isAtBottomRef.current = true;
 
       const sendMode = activeMode;
       msgCounterRef.current += 1;
@@ -518,7 +547,11 @@ export function StudyCoachChat({
         </CardHeader>
 
         {/* Messages area */}
-        <CardContent className="flex-1 overflow-y-auto p-4 space-y-4">
+        <CardContent
+          ref={messagesContainerRef}
+          onScroll={handleContainerScroll}
+          className="flex-1 overflow-y-auto p-4 space-y-4"
+        >
           {currentMessages.length === 0 ? (
             <div className="h-full flex flex-col justify-center items-center text-center p-4">
               <div
@@ -618,7 +651,6 @@ export function StudyCoachChat({
               </div>
             ))
           )}
-          <div ref={messagesEndRef} />
         </CardContent>
 
         {/* Input area */}

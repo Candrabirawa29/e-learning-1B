@@ -101,6 +101,7 @@ describe("AI Study Analyst: Markdown/LaTeX, Mode Coach & Pacar, Unlimited Admin,
       "utf-8"
     );
     assert.ok(!chatSource.includes("openPreferenceDialog"), "Tombol Pengaturan duplikat harus dihapus");
+    assert.ok(!chatSource.includes("scrollIntoView"), "Tidak boleh memakai scrollIntoView karena menarik scroll halaman utama");
     assert.ok(chatSource.includes("<SafeMarkdown"), "StudyCoachChat harus merender balasan dengan SafeMarkdown");
     assert.ok(chatSource.includes("DELETE"), "Reset harus menghapus riwayat tersimpan melalui DELETE /api/study-coach");
     assert.ok(chatSource.includes("PartnerConfigDialog"), "StudyCoachChat harus mendukung konfigurasi Mode Pacar");
