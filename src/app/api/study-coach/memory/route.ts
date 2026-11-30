@@ -120,7 +120,7 @@ export async function POST() {
         select: { aiMemory: true, aiMemoryEnabled: true, aiConsent: true },
       }),
       prisma.aiChatMessage.findMany({
-        where: { userId },
+        where: { userId, role: "user" },
         orderBy: { createdAt: "desc" },
         take: 24,
         select: { role: true, content: true, mode: true },

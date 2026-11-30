@@ -14,6 +14,7 @@ import {
   AiPersonaModeType,
   buildAiSystemInstruction,
   hasUnlimitedAiQuota,
+  isCasualGreeting,
 } from "@/lib/analytics/ai-persona";
 import {
   buildMemoryExtractionPrompt,
@@ -45,8 +46,9 @@ async function runBackgroundMemoryUpdate(params: {
     const assistantReply = await params.replyPromise;
     if (!assistantReply.trim()) return;
 
+    // Ekstrak memori HANYA dari pesan pengguna sendiri agar gaya roleplay Mode Pacar tidak bocor
     const recentRows = await prisma.aiChatMessage.findMany({
-      where: { userId: params.userId },
+      where: { userId: params.userId, role: "user" },
       orderBy: { createdAt: "desc" },
       take: 16,
       select: { role: true, content: true, mode: true },
@@ -192,10 +194,12 @@ export async function POST(req: NextRequest) {
     const activeMode: AiPersonaModeType =
       parseRequestedMode(requestedMode) ??
       (preference.aiMode === AiPersonaMode.PARTNER ? "PARTNER" : "COACH");
+    const isGreetingOnly = isCasualGreeting(userPrompt);
     const systemInstruction = buildAiSystemInstruction(
       activeMode,
       preference.aiPartnerConfig,
-      preference.aiMemory
+      preference.aiMemory,
+      { isCasualGreeting: isGreetingOnly }
     );
     const temperature = activeMode === "PARTNER" ? 0.7 : 0.4;
 
@@ -242,11 +246,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 6. Bangun Ringkasan Konteks Belajar (8 minggu, JSON ringkas untuk hemat token)
-    const studyContext = await buildUserStudyContext(userId, Boolean(includeNotes));
-    const contextIntroText = `[DATA RINGKASAN BELAJAR MAHASISWA (8 MINGGU TERAKHIR, ZONA ASIA/JAKARTA)]:\n${JSON.stringify(
-      studyContext
-    )}\n\nMohon jawab pertanyaan mahasiswa berikut berdasarkan data di atas atau gunakan tool yang tersedia jika membutuhkan perincian lebih lanjut.`;
+    // 6. Bangun Ringkasan Konteks Belajar HANYA jika bukan sapaan ringan (hemat token & anti-spam angka)
+    let contextIntroText = "";
+    if (!isGreetingOnly) {
+      const studyContext = await buildUserStudyContext(userId, Boolean(includeNotes));
+      contextIntroText = `[REFERENSI DATA BELAJAR LATAR BELAKANG — GUNAKAN HANYA BILA RELEVAN DENGAN PERTANYAAN]:\n${JSON.stringify(
+        studyContext
+      )}\n\nCATATAN PENTING: Data di atas hanya referensi latar belakang. JANGAN memaparkan angka statistik, streak, atau daftar mata kuliah apabila pengguna belum menanyakan progres/data/tugasnya. Jawab sesuai kebutuhan pengguna.`;
+    }
 
     const normalizedMessages: NormalizedChatMessage[] = messages
       .slice(-8)
@@ -256,7 +263,7 @@ export async function POST(req: NextRequest) {
       }))
       .filter((m) => m.content.trim().length > 0);
 
-    const maxOutputTokens = isUnlimited ? 4096 : 2048;
+    const maxOutputTokens = isGreetingOnly ? 300 : isUnlimited ? 4096 : 2048;
 
     // 7. Jalankan Multi-Provider Fallback: Gemini -> Groq -> OpenRouter
     let result;
@@ -268,6 +275,7 @@ export async function POST(req: NextRequest) {
         messages: normalizedMessages,
         temperature,
         maxOutputTokens,
+        disableTools: isGreetingOnly,
       });
     } catch (genErr: unknown) {
       const errMsg = genErr instanceof Error ? genErr.message : "Gagal menghubungi penyedia AI.";

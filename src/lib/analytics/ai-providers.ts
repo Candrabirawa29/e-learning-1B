@@ -279,6 +279,7 @@ export interface ProviderGenerationParams {
   messages: NormalizedChatMessage[];
   temperature: number;
   maxOutputTokens: number;
+  disableTools?: boolean;
 }
 
 export type ProviderGenerationResult =
@@ -293,10 +294,14 @@ async function runGeminiProvider(
   const modelName = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
 
   const contents = [
-    {
-      role: "user",
-      parts: [{ text: params.contextIntroText }],
-    },
+    ...(params.contextIntroText.trim()
+      ? [
+          {
+            role: "user",
+            parts: [{ text: params.contextIntroText }],
+          },
+        ]
+      : []),
     ...params.messages.map((m) => ({
       role: m.role === "assistant" ? "model" : "user",
       parts: [{ text: m.content.slice(0, 2000) }],
@@ -313,7 +318,7 @@ async function runGeminiProvider(
       contents,
       config: {
         systemInstruction: params.systemInstruction,
-        tools: [{ functionDeclarations: toGeminiToolDeclarations() }],
+        ...(params.disableTools ? {} : { tools: [{ functionDeclarations: toGeminiToolDeclarations() }] }),
         maxOutputTokens: params.maxOutputTokens,
         temperature: params.temperature,
         abortSignal: initialAbort.signal,
@@ -434,7 +439,9 @@ async function runOpenAiCompatibleProvider(
 
   const openAiMessages: Array<Record<string, unknown>> = [
     { role: "system", content: params.systemInstruction },
-    { role: "user", content: params.contextIntroText },
+    ...(params.contextIntroText.trim()
+      ? [{ role: "user", content: params.contextIntroText }]
+      : []),
     ...params.messages.map((m) => ({
       role: m.role,
       content: m.content.slice(0, 2000),
@@ -453,8 +460,7 @@ async function runOpenAiCompatibleProvider(
       body: JSON.stringify({
         model,
         messages: openAiMessages,
-        tools: toOpenAiTools(),
-        tool_choice: "auto",
+        ...(params.disableTools ? {} : { tools: toOpenAiTools(), tool_choice: "auto" }),
         temperature: params.temperature,
         max_tokens: params.maxOutputTokens,
         stream: false,

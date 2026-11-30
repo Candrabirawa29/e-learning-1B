@@ -8,6 +8,7 @@ import {
   buildAiSystemInstruction,
   normalizePartnerConfig,
   hasUnlimitedAiQuota,
+  isCasualGreeting,
   DEFAULT_AI_PARTNER_CONFIG,
 } from "../src/lib/analytics/ai-persona";
 import {
@@ -196,7 +197,7 @@ describe("AI Study Analyst: Markdown/LaTeX, Mode Coach & Pacar, Unlimited Admin,
     assert.ok(coachSys.includes("taekwondo malam"));
     assert.ok(coachSys.includes("Tidak ingin selalu ditenangkan"));
     assert.ok(partnerSys.includes("taekwondo malam"));
-    assert.ok(partnerSys.includes("PENGGUNAAN MEMORI PENGGUNA"));
+    assert.ok(partnerSys.includes("ETIKA MEMORI PENGGUNA"));
   });
 
   test("13. parseMemoryJsonResponse mengekstrak JSON meski dibungkus code fence Markdown", () => {
@@ -223,5 +224,38 @@ describe("AI Study Analyst: Markdown/LaTeX, Mode Coach & Pacar, Unlimited Admin,
       ),
       true
     );
+  });
+
+  test("15. isCasualGreeting mendeteksi sapaan singkat agar tidak memuntahkan data/memori sepihak", () => {
+    assert.strictEqual(isCasualGreeting("halo coach"), true);
+    assert.strictEqual(isCasualGreeting("Hai!"), true);
+    assert.strictEqual(isCasualGreeting("selamat malam"), true);
+    assert.strictEqual(isCasualGreeting("makasih banyak"), true);
+    assert.strictEqual(isCasualGreeting("halo, gimana tren belajarku?"), false);
+    assert.strictEqual(isCasualGreeting("cek deadline tugas dong"), false);
+  });
+
+  test("16. Mode COACH memblokir panggilan romantis meski memori menyinggung gaya pacar, dan menyembunyikan memori saat sapaan ringan", () => {
+    const memoryWithSensitivity = {
+      overview: "Suka gaya aku-kamu dalam konteks romantis dan pernah merasa insecure soal nilai.",
+      sections: [],
+    };
+    const coachGreeting = buildAiSystemInstruction("COACH", undefined, memoryWithSensitivity, {
+      isCasualGreeting: true,
+    });
+    assert.ok(coachGreeting.includes("TEGAS BUKAN MODE PACAR"));
+    assert.ok(coachGreeting.includes('DILARANG KERAS memakai panggilan romantis ("sayang"'));
+    assert.ok(coachGreeting.includes("INSTRUKSI SAPAAN RINGAN"));
+    assert.ok(
+      !coachGreeting.includes("[MEMORI JANGKA PANJANG PENGGUNA") &&
+        !coachGreeting.includes("aku-kamu dalam konteks romantis"),
+      "Memori sensitif tidak disuntikkan saat sapaan ringan"
+    );
+
+    const coachAnalysis = buildAiSystemInstruction("COACH", undefined, memoryWithSensitivity, {
+      isCasualGreeting: false,
+    });
+    assert.ok(coachAnalysis.includes("ETIKA MEMORI PENGGUNA"));
+    assert.ok(coachAnalysis.includes("KAPAN MENAMPILKAN DATA STATISTIK"));
   });
 });

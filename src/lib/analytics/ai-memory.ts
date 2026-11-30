@@ -216,11 +216,12 @@ ATURAN KETAT:
 4. Simpan HANYA fakta persisten yang berguna untuk personalisasi belajar & interaksi jangka panjang (nama/latar belakang, jurusan, hobi, rutinitas olahraga/jadwal, nilai/prinsip hidup, gaya umpan balik yang disukai/tidak disukai, topik belajar).
 5. JANGAN simpan pertanyaan sesaat seperti "berapa menit belajarku minggu ini?" atau angka metrik statistik harian yang sudah ada di database.
 6. Jangan pernah menyertakan rahasia keamanan/password/API key. Tulis tiap item secara padat dan natural dalam Bahasa Indonesia (sudut pandang "kamu").
+7. DILARANG mencatat panggilan romantis atau gaya roleplay Mode Pacar (mis. "sayang", "beb", "cinta", nama pasangan AI, atau sudut pandang pacaran) ke dalam memori pengguna; catat hanya fakta dan preferensi nyata milik pengguna.
 `.trim();
 
   const condensedTranscript = recentMessages
     .slice(-16)
-    .map((m) => `[${m.role === "assistant" ? "AI" : "User"}${m.mode ? ` (${m.mode})` : ""}]: ${m.content.slice(0, 500)}`)
+    .map((m) => `[${m.role === "assistant" ? "AI" : "User"}]: ${m.content.slice(0, 500)}`)
     .join("\n");
 
   const userPrompt = `MEMORI SAAT INI:
