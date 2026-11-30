@@ -17,6 +17,14 @@ import {
   toGeminiToolDeclarations,
   toOpenAiTools,
 } from "../src/lib/analytics/ai-providers";
+import {
+  createEmptyAiMemory,
+  formatAiMemoryForPrompt,
+  hasAiMemoryContent,
+  normalizeAiMemory,
+  parseMemoryJsonResponse,
+  shouldTriggerAutoMemoryUpdate,
+} from "../src/lib/analytics/ai-memory";
 import { SafeMarkdown, normalizeLatexDelimiters } from "../src/components/glossary/SafeMarkdown";
 
 describe("AI Study Analyst: Markdown/LaTeX, Mode Coach & Pacar, Unlimited Admin, Chat Persistence", () => {
@@ -145,5 +153,74 @@ describe("AI Study Analyst: Markdown/LaTeX, Mode Coach & Pacar, Unlimited Admin,
     });
     assert.deepStrictEqual(called2, ["gemini", "groq", "openrouter"]);
     assert.strictEqual(res2.provider, "openrouter");
+  });
+
+  test("11. normalizeAiMemory dan formatAiMemoryForPrompt memformat ringkasan gaya ChatGPT/Gemini dengan aman", () => {
+    const empty = createEmptyAiMemory();
+    assert.strictEqual(hasAiMemoryContent(empty), false);
+    assert.strictEqual(formatAiMemoryForPrompt(empty), "");
+
+    const mem = normalizeAiMemory({
+      overview: "Mahasiswa Teknik Informatika UIN Jakarta lulusan SMK RPL; suka koreksi jujur dan hangat.",
+      sections: [
+        {
+          id: "academics_tech",
+          title: "Kuliah, Minat & Proyek",
+          items: ["Fokus Next.js, Flutter, dan proyek akademik", "Ingin pendalaman psikologi mandiri"],
+        },
+      ],
+    });
+    assert.strictEqual(hasAiMemoryContent(mem), true);
+    const formatted = formatAiMemoryForPrompt(mem);
+    assert.ok(formatted.includes("MEMORI JANGKA PANJANG PENGGUNA"));
+    assert.ok(formatted.includes("Teknik Informatika UIN Jakarta"));
+    assert.ok(formatted.includes("Kuliah, Minat & Proyek"));
+  });
+
+  test("12. buildAiSystemInstruction menyertakan memori user pada Mode Coach maupun Mode Pacar", () => {
+    const mem = {
+      overview: "Suka latihan taekwondo malam dan butuh umpan balik jujur serta aplikatif.",
+      sections: [
+        {
+          id: "values_style",
+          title: "Nilai & Cara Berpikir",
+          items: ["Tidak ingin selalu ditenangkan dengan 'gapapa' setelah gagal"],
+        },
+      ],
+    };
+
+    const coachSys = buildAiSystemInstruction("COACH", undefined, mem);
+    const partnerSys = buildAiSystemInstruction("PARTNER", DEFAULT_AI_PARTNER_CONFIG, mem);
+
+    assert.ok(coachSys.includes("taekwondo malam"));
+    assert.ok(coachSys.includes("Tidak ingin selalu ditenangkan"));
+    assert.ok(partnerSys.includes("taekwondo malam"));
+    assert.ok(partnerSys.includes("PENGGUNAAN MEMORI PENGGUNA"));
+  });
+
+  test("13. parseMemoryJsonResponse mengekstrak JSON meski dibungkus code fence Markdown", () => {
+    const fallback = createEmptyAiMemory();
+    const raw =
+      '```json\n{"overview":"Lulusan SMK RPL yang kuliah di UIN Jakarta.","sections":[{"id":"habits_routine","title":"Olahraga & Aktivitas","items":["Latihan taekwondo dan gym 4x seminggu"]}]}\n```';
+    const parsed = parseMemoryJsonResponse(raw, fallback);
+    assert.ok(parsed);
+    assert.strictEqual(parsed.overview, "Lulusan SMK RPL yang kuliah di UIN Jakarta.");
+    assert.strictEqual(parsed.sections[0].items[0], "Latihan taekwondo dan gym 4x seminggu");
+  });
+
+  test("14. shouldTriggerAutoMemoryUpdate hanya aktif untuk pesan bermakna atau berkala agar irit kuota", () => {
+    assert.strictEqual(shouldTriggerAutoMemoryUpdate("halo", 1), false);
+    assert.strictEqual(shouldTriggerAutoMemoryUpdate("cek tugas dong", 2), false);
+    assert.strictEqual(
+      shouldTriggerAutoMemoryUpdate("Tolong ingat aku latihan taekwondo tiap selasa dan kamis malam", 1),
+      true
+    );
+    assert.strictEqual(
+      shouldTriggerAutoMemoryUpdate(
+        "Aku lulusan SMK RPL yang sekarang masuk Teknik Informatika UIN Jakarta dan suka belajar lewat proyek",
+        2
+      ),
+      true
+    );
   });
 });

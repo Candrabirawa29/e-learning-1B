@@ -8,6 +8,7 @@ import {
   DEFAULT_AI_PARTNER_CONFIG,
   normalizePartnerConfig,
 } from "@/lib/analytics/ai-persona";
+import { createEmptyAiMemory, normalizeAiMemory } from "@/lib/analytics/ai-memory";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 
@@ -880,6 +881,8 @@ export async function getOrCreateStudyPreference(userId: string): Promise<StudyP
         activeDaysTarget?: number;
         aiMode?: AiPersonaMode;
         aiPartnerConfig?: Prisma.JsonValue | null;
+        aiMemoryEnabled?: boolean;
+        aiMemory?: Prisma.JsonValue | null;
       })
     | null = null;
   try {
@@ -918,6 +921,8 @@ export async function getOrCreateStudyPreference(userId: string): Promise<StudyP
           autoStartNextFocus: false,
           aiMode: AiPersonaMode.COACH,
           aiPartnerConfig: DEFAULT_AI_PARTNER_CONFIG as unknown as Prisma.InputJsonValue,
+          aiMemoryEnabled: true,
+          aiMemory: createEmptyAiMemory() as unknown as Prisma.InputJsonValue,
         },
       });
     } catch {
@@ -964,6 +969,8 @@ export async function getOrCreateStudyPreference(userId: string): Promise<StudyP
     autoStartNextFocus: pref.autoStartNextFocus ?? false,
     aiMode: pref.aiMode === AiPersonaMode.PARTNER ? "PARTNER" : "COACH",
     aiPartnerConfig: normalizePartnerConfig(pref.aiPartnerConfig),
+    aiMemoryEnabled: pref.aiMemoryEnabled ?? true,
+    aiMemory: normalizeAiMemory(pref.aiMemory),
   };
 }
 
@@ -996,6 +1003,7 @@ const UpdatePreferenceSchema = z.object({
   autoStartNextFocus: z.boolean().optional(),
   aiMode: z.enum(["COACH", "PARTNER"]).optional(),
   aiPartnerConfig: AiPartnerConfigSchema.optional(),
+  aiMemoryEnabled: z.boolean().optional(),
 });
 
 /**
@@ -1032,6 +1040,7 @@ export async function updateStudyPreferencesAction(rawInput: z.infer<typeof Upda
     ...(data.aiPartnerConfig !== undefined
       ? { aiPartnerConfig: data.aiPartnerConfig as unknown as Prisma.InputJsonValue }
       : {}),
+    ...(data.aiMemoryEnabled !== undefined ? { aiMemoryEnabled: data.aiMemoryEnabled } : {}),
   };
 
   let updated: StudyPreference & {
@@ -1039,6 +1048,8 @@ export async function updateStudyPreferencesAction(rawInput: z.infer<typeof Upda
     activeDaysTarget?: number;
     aiMode?: AiPersonaMode;
     aiPartnerConfig?: Prisma.JsonValue | null;
+    aiMemoryEnabled?: boolean;
+    aiMemory?: Prisma.JsonValue | null;
   };
   try {
     updated = await prisma.studyPreference.upsert({
@@ -1064,6 +1075,7 @@ export async function updateStudyPreferencesAction(rawInput: z.infer<typeof Upda
         autoStartNextFocus: data.autoStartNextFocus ?? false,
         aiMode: data.aiMode === "PARTNER" ? AiPersonaMode.PARTNER : AiPersonaMode.COACH,
         aiPartnerConfig: (data.aiPartnerConfig ?? DEFAULT_AI_PARTNER_CONFIG) as unknown as Prisma.InputJsonValue,
+        aiMemoryEnabled: data.aiMemoryEnabled ?? true,
       },
       update: updatePayload,
     });
@@ -1076,6 +1088,8 @@ export async function updateStudyPreferencesAction(rawInput: z.infer<typeof Upda
       delete fallbackData.activeDaysTarget;
       delete fallbackData.aiMode;
       delete fallbackData.aiPartnerConfig;
+      delete fallbackData.aiMemoryEnabled;
+      delete fallbackData.aiMemory;
 
       updated = await prisma.studyPreference.upsert({
         where: { userId },
@@ -1133,6 +1147,8 @@ export async function updateStudyPreferencesAction(rawInput: z.infer<typeof Upda
       autoStartNextFocus: updated.autoStartNextFocus,
       aiMode: updated.aiMode === AiPersonaMode.PARTNER ? ("PARTNER" as const) : ("COACH" as const),
       aiPartnerConfig: normalizePartnerConfig(updated.aiPartnerConfig ?? data.aiPartnerConfig),
+      aiMemoryEnabled: updated.aiMemoryEnabled ?? data.aiMemoryEnabled ?? true,
+      aiMemory: normalizeAiMemory(updated.aiMemory),
     },
   };
 }

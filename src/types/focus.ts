@@ -1,5 +1,6 @@
 import { FocusMode, FocusSessionStatus, FloatMode, AlertIntensity } from "@prisma/client";
 import type { AiPartnerConfig, AiPersonaModeType } from "@/lib/analytics/ai-persona";
+import type { AiUserMemory } from "@/lib/analytics/ai-memory";
 
 export { FloatMode, AlertIntensity };
 
@@ -53,5 +54,7 @@ export interface StudyPreferenceDto {
   autoStartNextFocus: boolean;
   aiMode: AiPersonaModeType;
   aiPartnerConfig: AiPartnerConfig;
+  aiMemoryEnabled: boolean;
+  aiMemory: AiUserMemory;
 }
 

@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge";
 import { Textarea } from "@/components/ui/textarea";
 import { SafeMarkdown } from "@/components/glossary/SafeMarkdown";
 import { PartnerConfigDialog } from "@/components/analytics/PartnerConfigDialog";
+import { AiMemoryDialog } from "@/components/analytics/AiMemoryDialog";
 import {
   Sparkles,
   Send,
@@ -17,11 +18,13 @@ import {
   Heart,
   SlidersHorizontal,
   Infinity as InfinityIcon,
+  Brain,
 } from "lucide-react";
 import { updateStudyPreferencesAction } from "@/actions/focus";
 import { StudyPreferenceDto } from "@/types/focus";
 import { AiChatMessageDto, AiQuotaStatusDto } from "@/types/analytics";
 import { AiPartnerConfig, AiPersonaModeType } from "@/lib/analytics/ai-persona";
+import { AiUserMemory, hasAiMemoryContent, normalizeAiMemory } from "@/lib/analytics/ai-memory";
 import { toast } from "sonner";
 
 interface StudyCoachChatProps {
@@ -94,6 +97,13 @@ export function StudyCoachChat({
   const [includeNotes, setIncludeNotes] = React.useState(false);
   const [isConsentUpdating, setIsConsentUpdating] = React.useState(false);
   const [isPartnerConfigOpen, setIsPartnerConfigOpen] = React.useState(false);
+  const [isMemoryOpen, setIsMemoryOpen] = React.useState(false);
+  const [memoryEnabled, setMemoryEnabled] = React.useState<boolean>(
+    preferences.aiMemoryEnabled ?? true
+  );
+  const [userMemory, setUserMemory] = React.useState<AiUserMemory>(() =>
+    normalizeAiMemory(preferences.aiMemory)
+  );
 
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
   const msgCounterRef = React.useRef<number>(0);
@@ -101,7 +111,14 @@ export function StudyCoachChat({
   React.useEffect(() => {
     setActiveMode(preferences.aiMode || "COACH");
     setPartnerConfig(preferences.aiPartnerConfig);
-  }, [preferences.aiMode, preferences.aiPartnerConfig]);
+    setMemoryEnabled(preferences.aiMemoryEnabled ?? true);
+    setUserMemory(normalizeAiMemory(preferences.aiMemory));
+  }, [
+    preferences.aiMode,
+    preferences.aiPartnerConfig,
+    preferences.aiMemoryEnabled,
+    preferences.aiMemory,
+  ]);
 
   React.useEffect(() => {
     setQuota(initialQuota);
@@ -123,6 +140,10 @@ export function StudyCoachChat({
         }
         if (data.quota) {
           setQuota(data.quota);
+        }
+        if (data.memory) {
+          setMemoryEnabled(Boolean(data.memory.enabled));
+          setUserMemory(normalizeAiMemory(data.memory.data));
         }
       })
       .catch(() => {
@@ -444,6 +465,26 @@ export function StudyCoachChat({
               </button>
             </div>
 
+            {/* Tombol Memori Jangka Panjang Lintas Chat (ChatGPT/Gemini style) */}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIsMemoryOpen(true)}
+              className="h-8 text-xs gap-1.5"
+              title="Lihat, edit, atau perbarui memori pribadi AI"
+            >
+              <Brain className="h-3.5 w-3.5 text-primary" />
+              <span>Memori AI</span>
+              {hasAiMemoryContent(userMemory) && (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    memoryEnabled ? "bg-emerald-500" : "bg-muted-foreground"
+                  }`}
+                />
+              )}
+            </Button>
+
             {/* Tombol kustomisasi sifat hanya untuk Mode Pacar (tanpa menduplikasi Target & AI) */}
             {isPartnerMode && (
               <Button
@@ -628,6 +669,19 @@ export function StudyCoachChat({
         onSaved={(newConfig) => {
           setPartnerConfig(newConfig);
           setActiveMode("PARTNER");
+          onPreferencesUpdated?.();
+        }}
+      />
+
+      <AiMemoryDialog
+        open={isMemoryOpen}
+        onOpenChange={setIsMemoryOpen}
+        initialEnabled={memoryEnabled}
+        initialMemory={userMemory}
+        hasChatHistory={histories.COACH.length > 0 || histories.PARTNER.length > 0}
+        onSaved={({ aiMemoryEnabled: nextEnabled, aiMemory: nextMemory }) => {
+          setMemoryEnabled(nextEnabled);
+          setUserMemory(nextMemory);
           onPreferencesUpdated?.();
         }}
       />

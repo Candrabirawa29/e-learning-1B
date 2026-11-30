@@ -447,6 +447,8 @@ model StudyPreference {
   autoStartNextFocus Boolean        @default(false)
   aiMode             AiPersonaMode  @default(COACH)
   aiPartnerConfig    Json?
+  aiMemoryEnabled    Boolean        @default(true)
+  aiMemory           Json?
   createdAt          DateTime       @default(now())
   updatedAt          DateTime       @updatedAt
 

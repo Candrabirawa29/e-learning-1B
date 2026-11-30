@@ -584,3 +584,99 @@ export async function generateWithAiFallback(
     return runOpenAiCompatibleProvider("openrouter", params, env.OPENROUTER_API_KEY!.trim());
   });
 }
+
+/**
+ * Pemanggilan teks satu arah (tanpa tool & tanpa stream) dengan fallback provider
+ * untuk tugas ringan seperti merangkum Memori Jangka Panjang pengguna.
+ */
+export async function generateSimpleTextWithAiFallback(
+  params: {
+    systemInstruction: string;
+    userPrompt: string;
+    temperature?: number;
+    maxOutputTokens?: number;
+  },
+  env: Record<string, string | undefined> = process.env
+): Promise<string> {
+  const providers = getConfiguredProviders(env);
+  if (providers.length === 0) {
+    throw new Error("NO_PROVIDER_CONFIGURED");
+  }
+
+  const temperature = params.temperature ?? 0.2;
+  const maxOutputTokens = params.maxOutputTokens ?? 1200;
+
+  const result = await runWithProviderFallback(providers, async (provider) => {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), 15000);
+    try {
+      if (provider === "gemini") {
+        const ai = new GoogleGenAI({ apiKey: env.GEMINI_API_KEY!.trim() });
+        const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+        const res = await ai.models.generateContent({
+          model,
+          contents: [{ role: "user", parts: [{ text: params.userPrompt }] }],
+          config: {
+            systemInstruction: params.systemInstruction,
+            temperature,
+            maxOutputTokens,
+            abortSignal: abort.signal,
+          },
+        });
+        const text = res.text?.trim();
+        if (!text) throw new Error("Gemini text kosong.");
+        return { provider: "gemini", kind: "text", text };
+      }
+
+      const endpoint =
+        provider === "groq"
+          ? "https://api.groq.com/openai/v1/chat/completions"
+          : "https://openrouter.ai/api/v1/chat/completions";
+      const model =
+        provider === "groq"
+          ? env.GROQ_MODEL || "openai/gpt-oss-120b"
+          : env.OPENROUTER_MODEL || "openrouter/free";
+
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${(provider === "groq" ? env.GROQ_API_KEY : env.OPENROUTER_API_KEY)!.trim()}`,
+      };
+      if (provider === "openrouter") {
+        headers["HTTP-Referer"] =
+          env.NEXT_PUBLIC_APP_URL || "https://e-learning-1-b.vercel.app";
+        headers["X-Title"] = "E-Learning 1-B Study Analyst";
+      }
+
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        signal: abort.signal,
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: "system", content: params.systemInstruction },
+            { role: "user", content: params.userPrompt },
+          ],
+          temperature,
+          max_tokens: maxOutputTokens,
+          stream: false,
+        }),
+      });
+      if (!res.ok) {
+        const body = await res.text().catch(() => "");
+        throw new Error(`${provider} HTTP ${res.status}: ${body.slice(0, 150)}`);
+      }
+      const data = (await res.json()) as OpenAiChatResponse;
+      const text = data.choices?.[0]?.message?.content?.trim();
+      if (!text) throw new Error(`Respons ${provider} kosong.`);
+      return { provider, kind: "text", text };
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  if (result.kind === "text") return result.text;
+  let out = "";
+  for await (const chunk of result.stream) out += chunk;
+  return out;
+}

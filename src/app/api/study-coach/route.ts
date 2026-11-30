@@ -1,7 +1,7 @@
-import { NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse, after } from "next/server";
 import { getCurrentSession, assertCanMutate } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
-import { AiPersonaMode } from "@prisma/client";
+import { AiPersonaMode, Prisma } from "@prisma/client";
 import {
   checkAndConsumeAiQuota,
   getAiQuotaStatus,
@@ -16,6 +16,13 @@ import {
   hasUnlimitedAiQuota,
 } from "@/lib/analytics/ai-persona";
 import {
+  buildMemoryExtractionPrompt,
+  normalizeAiMemory,
+  parseMemoryJsonResponse,
+  shouldTriggerAutoMemoryUpdate,
+} from "@/lib/analytics/ai-memory";
+import {
+  generateSimpleTextWithAiFallback,
   generateWithAiFallback,
   getConfiguredProviders,
   NormalizedChatMessage,
@@ -29,8 +36,49 @@ function parseRequestedMode(raw: unknown): AiPersonaModeType | undefined {
   return undefined;
 }
 
+async function runBackgroundMemoryUpdate(params: {
+  userId: string;
+  currentMemoryRaw: unknown;
+  replyPromise: Promise<string>;
+}) {
+  try {
+    const assistantReply = await params.replyPromise;
+    if (!assistantReply.trim()) return;
+
+    const recentRows = await prisma.aiChatMessage.findMany({
+      where: { userId: params.userId },
+      orderBy: { createdAt: "desc" },
+      take: 16,
+      select: { role: true, content: true, mode: true },
+    });
+
+    if (recentRows.length === 0) return;
+
+    const currentMemory = normalizeAiMemory(params.currentMemoryRaw);
+    const ordered = [...recentRows].reverse();
+    const { systemInstruction, userPrompt } = buildMemoryExtractionPrompt(currentMemory, ordered);
+
+    const rawJson = await generateSimpleTextWithAiFallback({
+      systemInstruction,
+      userPrompt,
+      temperature: 0.2,
+      maxOutputTokens: 1200,
+    });
+
+    const nextMemory = parseMemoryJsonResponse(rawJson, currentMemory);
+    if (!nextMemory) return;
+
+    await prisma.studyPreference.update({
+      where: { userId: params.userId },
+      data: { aiMemory: nextMemory as unknown as Prisma.InputJsonValue },
+    });
+  } catch (err: unknown) {
+    console.warn("[StudyCoach Background Memory]", err instanceof Error ? err.message : err);
+  }
+}
+
 /**
- * Mengambil riwayat percakapan tersimpan & status kuota AI user.
+ * Mengambil riwayat percakapan tersimpan, status kuota, & memori AI user.
  */
 export async function GET(req: NextRequest) {
   try {
@@ -42,12 +90,22 @@ export async function GET(req: NextRequest) {
     const isUnlimited = hasUnlimitedAiQuota(session);
     const modeParam = parseRequestedMode(req.nextUrl.searchParams.get("mode"));
 
+    const pref = await prisma.studyPreference.findUnique({
+      where: { userId },
+      select: { aiMemoryEnabled: true, aiMemory: true },
+    });
+
+    const memoryPayload = {
+      enabled: pref?.aiMemoryEnabled ?? true,
+      data: normalizeAiMemory(pref?.aiMemory),
+    };
+
     if (modeParam) {
       const [messages, quota] = await Promise.all([
         getAiChatHistory(userId, modeParam),
         getAiQuotaStatus(userId, isUnlimited),
       ]);
-      return NextResponse.json({ messages, quota });
+      return NextResponse.json({ messages, quota, memory: memoryPayload });
     }
 
     const [coach, partner, quota] = await Promise.all([
@@ -56,7 +114,7 @@ export async function GET(req: NextRequest) {
       getAiQuotaStatus(userId, isUnlimited),
     ]);
 
-    return NextResponse.json({ coach, partner, quota });
+    return NextResponse.json({ coach, partner, quota, memory: memoryPayload });
   } catch (error: unknown) {
     console.error("[StudyCoach GET Error]", error);
     return NextResponse.json({ error: "Gagal memuat riwayat percakapan AI." }, { status: 500 });
@@ -100,7 +158,7 @@ export async function POST(req: NextRequest) {
     const userId = session.user.id;
     const canPersistHistory = !session.isViewAs || Boolean(session.isImpersonating);
 
-    // 2. Periksa Persetujuan AI (aiConsent) & Konfigurasi Persona
+    // 2. Periksa Persetujuan AI (aiConsent), Konfigurasi Persona & Memori Pengguna
     const preference = await prisma.studyPreference.findUnique({
       where: { userId },
     });
@@ -134,7 +192,11 @@ export async function POST(req: NextRequest) {
     const activeMode: AiPersonaModeType =
       parseRequestedMode(requestedMode) ??
       (preference.aiMode === AiPersonaMode.PARTNER ? "PARTNER" : "COACH");
-    const systemInstruction = buildAiSystemInstruction(activeMode, preference.aiPartnerConfig);
+    const systemInstruction = buildAiSystemInstruction(
+      activeMode,
+      preference.aiPartnerConfig,
+      preference.aiMemory
+    );
     const temperature = activeMode === "PARTNER" ? 0.7 : 0.4;
 
     // 4. Periksa Kuota Harian (Admin tidak dibatasi 20 pesan/hari)
@@ -218,6 +280,11 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const willUpdateMemory =
+      canPersistHistory &&
+      (preference.aiMemoryEnabled ?? true) &&
+      shouldTriggerAutoMemoryUpdate(userPrompt, messages.length);
+
     if (result.kind === "text") {
       if (canPersistHistory && result.text.trim()) {
         await saveAiChatMessage({
@@ -228,6 +295,16 @@ export async function POST(req: NextRequest) {
         });
       }
 
+      if (willUpdateMemory && result.text.trim()) {
+        after(() =>
+          runBackgroundMemoryUpdate({
+            userId,
+            currentMemoryRaw: preference.aiMemory,
+            replyPromise: Promise.resolve(result.text),
+          })
+        );
+      }
+
       return new Response(result.text, {
         status: 200,
         headers: {
@@ -236,6 +313,21 @@ export async function POST(req: NextRequest) {
           ...quotaHeaders,
         },
       });
+    }
+
+    let resolveStreamReply: (val: string) => void = () => {};
+    const streamReplyPromise = new Promise<string>((resolve) => {
+      resolveStreamReply = resolve;
+    });
+
+    if (willUpdateMemory) {
+      after(() =>
+        runBackgroundMemoryUpdate({
+          userId,
+          currentMemoryRaw: preference.aiMemory,
+          replyPromise: streamReplyPromise,
+        })
+      );
     }
 
     const encoder = new TextEncoder();
@@ -257,6 +349,7 @@ export async function POST(req: NextRequest) {
               mode: activeMode,
             });
           }
+          resolveStreamReply(fullReply);
         } catch {
           controller.enqueue(encoder.encode("\n[Terputus saat membaca respons streaming model]"));
           if (canPersistHistory && fullReply.trim()) {
@@ -267,6 +360,7 @@ export async function POST(req: NextRequest) {
               mode: activeMode,
             });
           }
+          resolveStreamReply(fullReply);
         } finally {
           controller.close();
         }
