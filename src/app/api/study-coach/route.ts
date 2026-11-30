@@ -9,81 +9,19 @@ import {
   saveAiChatMessage,
   clearAiChatHistory,
   buildUserStudyContext,
-  executeGetStudySummary,
-  executeCompareStudyPeriods,
-  executeGetSubjectStudyBreakdown,
-  executeGetUpcomingTasks,
-  executeGenerateStudyPlan,
-  CompareStudyPeriodsSchema,
-  SubjectBreakdownSchema,
-  UpcomingTasksSchema,
-  StudyPlanSchema,
 } from "@/lib/analytics/ai-coach";
 import {
   AiPersonaModeType,
   buildAiSystemInstruction,
   hasUnlimitedAiQuota,
 } from "@/lib/analytics/ai-persona";
-import { GoogleGenAI, Type, FunctionDeclaration } from "@google/genai";
+import {
+  generateWithAiFallback,
+  getConfiguredProviders,
+  NormalizedChatMessage,
+} from "@/lib/analytics/ai-providers";
 
 export const runtime = "nodejs";
-
-// Definisi Tools untuk Gemini
-const toolDeclarations: FunctionDeclaration[] = [
-  {
-    name: "getStudySummary",
-    description: "Mengambil ringkasan metrik konsistensi, streak, target mingguan, dan tren belajar mahasiswa.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {},
-    },
-  },
-  {
-    name: "compareStudyPeriods",
-    description: "Membandingkan durasi dan jumlah sesi fokus antara dua rentang tanggal (format YYYY-MM-DD).",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        startDate1: { type: Type.STRING, description: "Tanggal mulai periode 1 (YYYY-MM-DD)" },
-        endDate1: { type: Type.STRING, description: "Tanggal akhir periode 1 (YYYY-MM-DD)" },
-        startDate2: { type: Type.STRING, description: "Tanggal mulai periode 2 (YYYY-MM-DD)" },
-        endDate2: { type: Type.STRING, description: "Tanggal akhir periode 2 (YYYY-MM-DD)" },
-      },
-      required: ["startDate1", "endDate1", "startDate2", "endDate2"],
-    },
-  },
-  {
-    name: "getSubjectStudyBreakdown",
-    description: "Mengambil rincian alokasi waktu fokus per mata kuliah selama N hari terakhir.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        daysCount: { type: Type.INTEGER, description: "Jumlah hari yang dianalisis (7 sampai 90, default 30)" },
-      },
-    },
-  },
-  {
-    name: "getUpcomingTasks",
-    description: "Mengambil daftar tugas kuliah mendatang yang belum selesai untuk dianalisis prioritas belajarnya.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        limit: { type: Type.INTEGER, description: "Maksimal jumlah tugas yang diambil (1 sampai 10, default 5)" },
-      },
-    },
-  },
-  {
-    name: "generateStudyPlan",
-    description: "Menghasilkan rekomendasi pembagian slot sesi fokus Pomodoro berdasarkan tugas mendatang dan waktu luang.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        availableHoursPerDay: { type: Type.NUMBER, description: "Perkiraan jam luang per hari untuk belajar (0.5 - 12 jam)" },
-        focusSubjectIds: { type: Type.ARRAY, items: { type: Type.STRING }, description: "Daftar mata kuliah prioritas (opsional)" },
-      },
-    },
-  },
-];
 
 function parseRequestedMode(raw: unknown): AiPersonaModeType | undefined {
   if (raw === "PARTNER") return "PARTNER";
@@ -172,14 +110,14 @@ export async function POST(req: NextRequest) {
         {
           error: "Persetujuan AI belum diaktifkan.",
           message:
-            "Untuk menggunakan AI Study Analyst, Anda perlu memberikan persetujuan pengiriman data ringkasan belajar ke Google Gemini di pengaturan preferensi.",
+            "Untuk menggunakan AI Study Analyst, Anda perlu memberikan persetujuan pengiriman data ringkasan belajar ke penyedia AI di pengaturan preferensi.",
           consentRequired: true,
         },
         { status: 403 }
       );
     }
 
-    // 3. Parse Payload Request sebelum konsumsi kuota agar pesan kosong tidak memakan kuota
+    // 3. Parse Payload Request sebelum konsumsi kuota
     const body = await req.json().catch(() => ({}));
     const { messages, includeNotes = false, mode: requestedMode } = body;
 
@@ -221,11 +159,10 @@ export async function POST(req: NextRequest) {
       "X-Ai-Quota-Used": String(quotaCheck.used),
     };
 
-    // 5. Periksa Ketersediaan API Key
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
+    // 5. Periksa Ketersediaan Minimal 1 API Key Provider (Gemini / Groq / OpenRouter)
+    if (getConfiguredProviders().length === 0) {
       return new Response(
-        "Fitur AI Study Analyst sedang offline karena konfigurasi server (GEMINI_API_KEY belum dipasang). Statistik dan grafik analitik Anda tetap berjalan normal.",
+        "Fitur AI Study Analyst sedang offline karena belum ada API key AI yang terpasang di server (`GEMINI_API_KEY`, `GROQ_API_KEY`, atau `OPENROUTER_API_KEY`). Statistik dan grafik analitik Anda tetap berjalan normal.",
         {
           status: 200,
           headers: { "Content-Type": "text/plain; charset=utf-8", ...quotaHeaders },
@@ -243,226 +180,105 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 6. Bangun Ringkasan Konteks Belajar (8 minggu)
+    // 6. Bangun Ringkasan Konteks Belajar (8 minggu, JSON ringkas untuk hemat token)
     const studyContext = await buildUserStudyContext(userId, Boolean(includeNotes));
+    const contextIntroText = `[DATA RINGKASAN BELAJAR MAHASISWA (8 MINGGU TERAKHIR, ZONA ASIA/JAKARTA)]:\n${JSON.stringify(
+      studyContext
+    )}\n\nMohon jawab pertanyaan mahasiswa berikut berdasarkan data di atas atau gunakan tool yang tersedia jika membutuhkan perincian lebih lanjut.`;
 
-    // 7. Inisialisasi Google GenAI Client
-    const ai = new GoogleGenAI({ apiKey });
+    const normalizedMessages: NormalizedChatMessage[] = messages
+      .slice(-8)
+      .map((m: { role?: string; content?: unknown }) => ({
+        role: m.role === "assistant" || m.role === "model" ? ("assistant" as const) : ("user" as const),
+        content: String(m.content || ""),
+      }))
+      .filter((m) => m.content.trim().length > 0);
 
-    // Format riwayat pesan untuk Gemini (maksimal 12 pesan terakhir agar efisien)
-    const recentMessages = messages.slice(-12);
-
-    const contents = [
-      {
-        role: "user",
-        parts: [
-          {
-            text: `[DATA RINGKASAN BELAJAR MAHASISWA (8 MINGGU TERAKHIR, ZONA ASIA/JAKARTA)]:
-${JSON.stringify(studyContext, null, 2)}
-
-Mohon jawab pertanyaan mahasiswa berikut berdasarkan data di atas atau gunakan tool yang tersedia jika membutuhkan perincian lebih lanjut.`,
-          },
-        ],
-      },
-      ...recentMessages.map((m: { role: string; content: string }) => ({
-        role: m.role === "assistant" || m.role === "model" ? "model" : "user",
-        parts: [{ text: String(m.content).slice(0, 2000) }],
-      })),
-    ];
-
-    const modelName = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
     const maxOutputTokens = isUnlimited ? 4096 : 2048;
 
-    // Buat AbortController untuk langkah inisialisasi / tool calling (30 detik)
-    const initialAbortController = new AbortController();
-    const initialTimeoutId = setTimeout(() => initialAbortController.abort(), 30000);
-
-    // Langkah A: Generate dengan Tool Calling (jika model meminta tool call)
-    let initialResponse;
+    // 7. Jalankan Multi-Provider Fallback: Gemini -> Groq -> OpenRouter
+    let result;
     try {
-      initialResponse = await ai.models.generateContent({
-        model: modelName,
-        contents,
-        config: {
-          systemInstruction,
-          tools: [{ functionDeclarations: toolDeclarations }],
-          maxOutputTokens,
-          temperature,
-          abortSignal: initialAbortController.signal,
-        },
+      result = await generateWithAiFallback({
+        userId,
+        systemInstruction,
+        contextIntroText,
+        messages: normalizedMessages,
+        temperature,
+        maxOutputTokens,
       });
     } catch (genErr: unknown) {
-      clearTimeout(initialTimeoutId);
-      const isAbort =
-        genErr instanceof Error &&
-        (genErr.name === "AbortError" || genErr.message.toLowerCase().includes("abort"));
-      const errMsg = isAbort
-        ? "Batas waktu pemrosesan 30 detik terlampaui"
-        : genErr instanceof Error
-        ? genErr.message
-        : "Gagal memproses permintaan ke model.";
+      const errMsg = genErr instanceof Error ? genErr.message : "Gagal menghubungi penyedia AI.";
       return new Response(
-        `Maaf, AI Study Analyst mengalami kendala jaringan atau batas waktu: ${errMsg}. Silakan coba beberapa saat lagi.`,
+        `Maaf, seluruh penyedia AI sedang sibuk atau mengalami kendala jaringan (${errMsg}). Silakan coba beberapa saat lagi.`,
         {
           status: 200,
           headers: { "Content-Type": "text/plain; charset=utf-8", ...quotaHeaders },
         }
       );
-    } finally {
-      clearTimeout(initialTimeoutId);
     }
 
-    // Jika model meminta eksekusi tool
-    if (initialResponse.functionCalls && initialResponse.functionCalls.length > 0) {
-      const functionCall = initialResponse.functionCalls[0];
-      const fnName = functionCall.name;
-      const fnArgs = (functionCall.args || {}) as Record<string, unknown>;
-
-      let toolResult: unknown = {};
-
-      try {
-        if (fnName === "getStudySummary") {
-          toolResult = await executeGetStudySummary(userId);
-        } else if (fnName === "compareStudyPeriods") {
-          const parsed = CompareStudyPeriodsSchema.parse(fnArgs);
-          toolResult = await executeCompareStudyPeriods(userId, parsed);
-        } else if (fnName === "getSubjectStudyBreakdown") {
-          const parsed = SubjectBreakdownSchema.parse(fnArgs);
-          toolResult = await executeGetSubjectStudyBreakdown(userId, parsed);
-        } else if (fnName === "getUpcomingTasks") {
-          const parsed = UpcomingTasksSchema.parse(fnArgs);
-          toolResult = await executeGetUpcomingTasks(userId, parsed);
-        } else if (fnName === "generateStudyPlan") {
-          const parsed = StudyPlanSchema.parse(fnArgs);
-          toolResult = await executeGenerateStudyPlan(userId, parsed);
-        } else {
-          toolResult = { error: `Tool ${fnName} tidak dikenali.` };
-        }
-      } catch (toolErr) {
-        toolResult = {
-          error: "Validasi parameter tool gagal.",
-          detail: toolErr instanceof Error ? toolErr.message : String(toolErr),
-        };
-      }
-
-      // Kirim hasil tool kembali ke model dan stream hasil akhirnya.
-      const candidateContent = initialResponse.candidates?.[0]?.content;
-      const toolFollowUpContents = [
-        ...contents,
-        candidateContent || {
-          role: "model",
-          parts: [{ functionCall }],
-        },
-        {
-          role: "user",
-          parts: [
-            {
-              functionResponse: {
-                name: fnName,
-                response: { output: toolResult },
-              },
-            },
-          ],
-        },
-      ];
-
-      const streamAbortController = new AbortController();
-      const streamTimeoutId = setTimeout(() => streamAbortController.abort(), 45000);
-
-      let streamResponse;
-      try {
-        streamResponse = await ai.models.generateContentStream({
-          model: modelName,
-          contents: toolFollowUpContents,
-          config: {
-            systemInstruction,
-            maxOutputTokens,
-            temperature,
-            abortSignal: streamAbortController.signal,
-          },
+    if (result.kind === "text") {
+      if (canPersistHistory && result.text.trim()) {
+        await saveAiChatMessage({
+          userId,
+          role: "assistant",
+          content: result.text,
+          mode: activeMode,
         });
-      } catch (streamErr: unknown) {
-        clearTimeout(streamTimeoutId);
-        const isAbort =
-          streamErr instanceof Error &&
-          (streamErr.name === "AbortError" || streamErr.message.toLowerCase().includes("abort"));
-        const errMsg = isAbort
-          ? "Batas waktu streaming terlampaui"
-          : streamErr instanceof Error
-          ? streamErr.message
-          : "Gagal memulai streaming respons.";
-        return new Response(
-          `Maaf, AI Study Analyst mengalami kendala streaming: ${errMsg}. Silakan coba lagi.`,
-          {
-            status: 200,
-            headers: { "Content-Type": "text/plain; charset=utf-8", ...quotaHeaders },
-          }
-        );
       }
 
-      const encoder = new TextEncoder();
-      const customReadable = new ReadableStream({
-        async start(controller) {
-          let fullReply = "";
-          try {
-            for await (const chunk of streamResponse) {
-              const text = chunk.text;
-              if (text) {
-                fullReply += text;
-                controller.enqueue(encoder.encode(text));
-              }
-            }
-            if (canPersistHistory && fullReply.trim()) {
-              await saveAiChatMessage({
-                userId,
-                role: "assistant",
-                content: fullReply,
-                mode: activeMode,
-              });
-            }
-          } catch {
-            const fallbackTail = "\n[Terputus saat membaca respons streaming model]";
-            controller.enqueue(encoder.encode(fallbackTail));
-            if (canPersistHistory && fullReply.trim()) {
-              await saveAiChatMessage({
-                userId,
-                role: "assistant",
-                content: fullReply,
-                mode: activeMode,
-              });
-            }
-          } finally {
-            clearTimeout(streamTimeoutId);
-            controller.close();
-          }
-        },
-      });
-
-      return new Response(customReadable, {
+      return new Response(result.text, {
+        status: 200,
         headers: {
           "Content-Type": "text/plain; charset=utf-8",
-          "Transfer-Encoding": "chunked",
-          "Cache-Control": "no-cache",
+          "X-Ai-Provider": result.provider,
           ...quotaHeaders,
         },
       });
     }
 
-    // Jika model langsung merespons teks tanpa tool call
-    const directText = initialResponse.text || "Tidak ada respons teks yang dihasilkan.";
-    if (canPersistHistory && directText.trim()) {
-      await saveAiChatMessage({
-        userId,
-        role: "assistant",
-        content: directText,
-        mode: activeMode,
-      });
-    }
+    const encoder = new TextEncoder();
+    const customReadable = new ReadableStream({
+      async start(controller) {
+        let fullReply = "";
+        try {
+          for await (const text of result.stream) {
+            if (text) {
+              fullReply += text;
+              controller.enqueue(encoder.encode(text));
+            }
+          }
+          if (canPersistHistory && fullReply.trim()) {
+            await saveAiChatMessage({
+              userId,
+              role: "assistant",
+              content: fullReply,
+              mode: activeMode,
+            });
+          }
+        } catch {
+          controller.enqueue(encoder.encode("\n[Terputus saat membaca respons streaming model]"));
+          if (canPersistHistory && fullReply.trim()) {
+            await saveAiChatMessage({
+              userId,
+              role: "assistant",
+              content: fullReply,
+              mode: activeMode,
+            });
+          }
+        } finally {
+          controller.close();
+        }
+      },
+    });
 
-    return new Response(directText, {
-      status: 200,
+    return new Response(customReadable, {
       headers: {
         "Content-Type": "text/plain; charset=utf-8",
+        "Transfer-Encoding": "chunked",
+        "Cache-Control": "no-cache",
+        "X-Ai-Provider": result.provider,
         ...quotaHeaders,
       },
     });
