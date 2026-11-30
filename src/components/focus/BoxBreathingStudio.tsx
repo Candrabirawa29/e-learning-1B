@@ -10,15 +10,10 @@ import {
   Play,
   Pause,
   RotateCcw,
-  Volume2,
-  VolumeX,
   Maximize2,
   Minimize2,
   CheckCircle2,
-  CloudRain,
-  Waves,
   SlidersHorizontal,
-  Smartphone,
   ArrowRight,
   Save,
   Sparkles,
@@ -38,14 +33,17 @@ import {
   normalizeBreathingTiming,
   getPatternSummaryLabel,
 } from "@/lib/focus/breathing-logic";
+import type { AmbientSoundKind } from "@/lib/focus/ambient-presets";
 import {
-  BreathingAmbientKind,
   playBreathPhaseCue,
-  setBreathingAmbientVolume,
+  setAmbientSoundVolume,
   soundEffects,
-  startBreathingAmbient,
-  stopBreathingAmbient,
+  startAmbientSound,
+  stopAmbientSound,
 } from "@/lib/focus/sounds";
+import { AmbientSoundPopover } from "@/components/focus/AmbientSoundPopover";
+import { AmbientZenBackdrop } from "@/components/focus/AmbientZenBackdrop";
+import { useOptionalFocusTimer } from "@/components/focus/FocusTimerContext";
 import { formatSecToMMSS } from "@/lib/focus/session-logic";
 import { recordBreathingSessionAction } from "@/actions/breathing";
 import { toast } from "sonner";
@@ -113,10 +111,14 @@ export function BoxBreathingStudio({
   });
   const [targetMinutes, setTargetMinutes] = React.useState<number>(defaultTargetMinutes);
 
+  const focusTimer = useOptionalFocusTimer();
+
   const [soundCuesEnabled, setSoundCuesEnabled] = React.useState<boolean>(true);
-  const [ambientKind, setAmbientKind] = React.useState<BreathingAmbientKind>("NONE");
+  const [ambientKind, setAmbientKind] = React.useState<AmbientSoundKind>("NONE");
   const [hapticEnabled, setHapticEnabled] = React.useState<boolean>(false);
-  const [volume] = React.useState<number>(initialVolume);
+  const [volume, setVolume] = React.useState<number>(() =>
+    Math.max(5, Math.min(100, initialVolume || 65))
+  );
 
   const [moodBefore, setMoodBefore] = React.useState<BreathingMoodKey | null>(null);
   const [moodAfter, setMoodAfter] = React.useState<BreathingMoodKey | null>(null);
@@ -150,12 +152,20 @@ export function BoxBreathingStudio({
   const startedAtPerfRef = React.useRef<number | null>(null);
   const lastPhaseRef = React.useRef<BreathPhase | null>(null);
   const rafIdRef = React.useRef<number | null>(null);
+  const ownedAmbientRef = React.useRef<boolean>(false);
+  const pomodoroAmbientRef = React.useRef<AmbientSoundKind>(focusTimer?.ambientSound ?? "NONE");
+  const pomodoroAmbientVolRef = React.useRef<number>(focusTimer?.ambientVolume ?? 60);
 
   React.useEffect(() => {
     setSupportsVibrate(
       typeof navigator !== "undefined" && typeof navigator.vibrate === "function"
     );
   }, []);
+
+  React.useEffect(() => {
+    pomodoroAmbientRef.current = focusTimer?.ambientSound ?? "NONE";
+    pomodoroAmbientVolRef.current = focusTimer?.ambientVolume ?? 60;
+  }, [focusTimer?.ambientSound, focusTimer?.ambientVolume]);
 
   const soundCuesRef = React.useRef(soundCuesEnabled);
   const ambientKindRef = React.useRef(ambientKind);
@@ -168,12 +178,7 @@ export function BoxBreathingStudio({
 
   React.useEffect(() => {
     ambientKindRef.current = ambientKind;
-    if (status === "RUNNING") {
-      startBreathingAmbient(ambientKind, volumeRef.current);
-    } else {
-      stopBreathingAmbient();
-    }
-  }, [ambientKind, status]);
+  }, [ambientKind]);
 
   React.useEffect(() => {
     hapticRef.current = hapticEnabled;
@@ -181,8 +186,40 @@ export function BoxBreathingStudio({
 
   React.useEffect(() => {
     volumeRef.current = volume;
-    setBreathingAmbientVolume(volume);
+    if (ownedAmbientRef.current && ambientKindRef.current !== "NONE") {
+      setAmbientSoundVolume(volume);
+    }
   }, [volume]);
+
+  const restoreOrStopStudioAudio = React.useCallback(() => {
+    if (!ownedAmbientRef.current) return;
+    ownedAmbientRef.current = false;
+    const pomoSound = pomodoroAmbientRef.current;
+    if (pomoSound && pomoSound !== "NONE") {
+      startAmbientSound(pomoSound, pomodoroAmbientVolRef.current);
+    } else {
+      stopAmbientSound();
+    }
+  }, []);
+
+  const handleSelectAmbient = (nextKind: AmbientSoundKind) => {
+    setAmbientKind(nextKind);
+    if (nextKind === "NONE") {
+      restoreOrStopStudioAudio();
+      return;
+    }
+    ownedAmbientRef.current = true;
+    startAmbientSound(nextKind, volumeRef.current);
+  };
+
+  const handleVolumeChange = (nextVol: number) => {
+    const clamped = Math.max(5, Math.min(100, Math.round(nextVol)));
+    setVolume(clamped);
+    volumeRef.current = clamped;
+    if (ownedAmbientRef.current && ambientKindRef.current !== "NONE") {
+      setAmbientSoundVolume(clamped);
+    }
+  };
 
   const frame = React.useMemo(
     () =>
@@ -206,15 +243,15 @@ export function BoxBreathingStudio({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isZenMode]);
 
-  // Bersihkan animasi dan audio saat komponen unmount
+  // Bersihkan animasi & pulihkan audio Pomodoro saat komponen unmount
   React.useEffect(() => {
     return () => {
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
       }
-      stopBreathingAmbient();
+      restoreOrStopStudioAudio();
     };
-  }, []);
+  }, [restoreOrStopStudioAudio]);
 
   // Loop presisi 60fps menggunakan performance.now()
   React.useEffect(() => {
@@ -264,7 +301,7 @@ export function BoxBreathingStudio({
         startedAtPerfRef.current = null;
         setStatus("COMPLETED");
         setIsZenMode(false);
-        stopBreathingAmbient();
+        restoreOrStopStudioAudio();
         if (soundCuesRef.current) {
           soundEffects.playBreakComplete(volumeRef.current);
         }
@@ -287,7 +324,7 @@ export function BoxBreathingStudio({
         startedAtPerfRef.current = null;
       }
     };
-  }, [status, activeTiming, targetTotalSec]);
+  }, [status, activeTiming, targetTotalSec, restoreOrStopStudioAudio]);
 
   const handleStart = () => {
     if (status === "COMPLETED") {
@@ -302,6 +339,10 @@ export function BoxBreathingStudio({
       lastPhaseRef.current = "INHALE";
       if (soundCuesEnabled) {
         playBreathPhaseCue("INHALE", volume);
+      }
+      if (ambientKind !== "NONE") {
+        ownedAmbientRef.current = true;
+        startAmbientSound(ambientKind, volume);
       }
       if (
         hapticEnabled &&
@@ -326,7 +367,7 @@ export function BoxBreathingStudio({
     const snappedMs = latestElapsedMsRef.current;
     accumulatedMsRef.current = snappedMs;
     setElapsedMs(snappedMs);
-    stopBreathingAmbient();
+    restoreOrStopStudioAudio();
     setIsZenMode(false);
 
     if (snappedMs < 10_000) {
@@ -350,7 +391,7 @@ export function BoxBreathingStudio({
     setStatus("IDLE");
     setSavedSession(null);
     setMoodAfter(null);
-    stopBreathingAmbient();
+    restoreOrStopStudioAudio();
   };
 
   const handleSaveSession = async (overrideMoodAfter?: BreathingMoodKey | null) => {
@@ -392,32 +433,42 @@ export function BoxBreathingStudio({
   const canSwitchPattern = status === "IDLE";
   const boxSizeClass = isZenMode ? "w-72 h-72" : compact ? "w-52 h-52" : "w-64 h-64";
 
+  const renderSoundControl = (darkSurface: boolean) => (
+    <AmbientSoundPopover
+      ambientKind={ambientKind}
+      onSelectAmbient={handleSelectAmbient}
+      ambientVolume={volume}
+      onVolumeChange={handleVolumeChange}
+      showGuidanceToggle
+      soundCuesEnabled={soundCuesEnabled}
+      onToggleSoundCues={() => setSoundCuesEnabled((v) => !v)}
+      showHapticToggle={supportsVibrate}
+      hapticEnabled={hapticEnabled}
+      onToggleHaptic={() => setHapticEnabled((v) => !v)}
+      darkSurface={darkSurface}
+      align={darkSurface ? "end" : "center"}
+    />
+  );
+
   const pacerNode = (
     <div
       className={
         isZenMode
-          ? "fixed inset-0 z-50 bg-zinc-950/95 text-zinc-50 backdrop-blur-md flex flex-col items-center justify-center p-6 animate-in fade-in duration-200"
+          ? "fixed inset-0 z-50 text-zinc-50 flex flex-col items-center justify-center p-6 animate-in fade-in duration-200"
           : "flex flex-col items-center justify-center"
       }
     >
+      {isZenMode && <AmbientZenBackdrop ambientKind={ambientKind} />}
+
       {isZenMode && (
-        <div className="absolute top-5 right-5 flex items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setSoundCuesEnabled((v) => !v)}
-            className="h-8 text-xs bg-zinc-900 border-zinc-800 text-zinc-200 hover:bg-zinc-800 gap-1.5 cursor-pointer"
-          >
-            {soundCuesEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-            Nada {soundCuesEnabled ? "Aktif" : "Mati"}
-          </Button>
+        <div className="absolute top-5 right-5 z-20 flex items-center gap-2">
+          {renderSoundControl(true)}
           <Button
             type="button"
             variant="outline"
             size="sm"
             onClick={() => setIsZenMode(false)}
-            className="h-8 text-xs bg-zinc-900 border-zinc-800 text-zinc-200 hover:bg-zinc-800 gap-1.5 cursor-pointer"
+            className="h-8 text-xs bg-zinc-900/85 border-zinc-700/80 text-zinc-100 hover:bg-zinc-800 hover:text-white gap-1.5 cursor-pointer"
           >
             <Minimize2 className="h-3.5 w-3.5" />
             Keluar Zen (Esc)
@@ -425,13 +476,16 @@ export function BoxBreathingStudio({
         </div>
       )}
 
+      <div className={isZenMode ? "relative z-10 flex flex-col items-center justify-center" : "flex flex-col items-center justify-center w-full"}>
       {/* Status Header */}
       <div className="flex items-center gap-2 mb-3">
         <Badge
           variant="outline"
           className={`text-[11px] font-medium px-2.5 py-0.5 transition-colors ${
             status === "IDLE"
-              ? "text-muted-foreground"
+              ? isZenMode
+                ? "text-zinc-200 border-zinc-700 bg-zinc-900/60"
+                : "text-muted-foreground"
               : visual.badgeClass
           }`}
         >
@@ -630,7 +684,11 @@ export function BoxBreathingStudio({
             type="button"
             variant="outline"
             onClick={handleFinishEarly}
-            className="rounded-full px-4 gap-1.5 text-xs cursor-pointer"
+            className={`rounded-full px-4 gap-1.5 text-xs cursor-pointer ${
+              isZenMode
+                ? "bg-zinc-900/80 border-zinc-700 text-zinc-100 hover:bg-zinc-800 hover:text-white"
+                : ""
+            }`}
           >
             <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
             <span>Selesai</span>
@@ -642,7 +700,9 @@ export function BoxBreathingStudio({
             type="button"
             variant="ghost"
             onClick={handleReset}
-            className="rounded-full px-3 gap-1.5 text-xs text-muted-foreground cursor-pointer"
+            className={`rounded-full px-3 gap-1.5 text-xs cursor-pointer ${
+              isZenMode ? "text-zinc-300 hover:bg-zinc-800 hover:text-white" : "text-muted-foreground"
+            }`}
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>Reset</span>
@@ -662,6 +722,7 @@ export function BoxBreathingStudio({
             <span className="hidden sm:inline">Mode Zen</span>
           </Button>
         )}
+      </div>
       </div>
     </div>
   );
@@ -747,7 +808,7 @@ export function BoxBreathingStudio({
             </div>
           )}
 
-          {/* Durasi Target + Audio Controls */}
+          {/* Durasi Target + Satu Tombol Pengaturan Suara */}
           <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
             <div className="inline-flex items-center rounded-lg border bg-muted/25 p-0.5">
               {BREATHING_TARGET_MINUTES_OPTIONS.map((opt) => (
@@ -767,65 +828,7 @@ export function BoxBreathingStudio({
               ))}
             </div>
 
-            <button
-              type="button"
-              onClick={() => setSoundCuesEnabled((v) => !v)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
-                soundCuesEnabled
-                  ? "bg-primary/10 text-primary border-primary/30"
-                  : "bg-muted/25 text-muted-foreground border-border"
-              }`}
-            >
-              {soundCuesEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-              Nada Panduan
-            </button>
-
-            <div className="inline-flex items-center rounded-lg border bg-muted/25 p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setAmbientKind("NONE")}
-                className={`px-2 py-1 rounded-md cursor-pointer ${
-                  ambientKind === "NONE" ? "bg-background text-foreground shadow-xs font-medium" : "text-muted-foreground"
-                }`}
-              >
-                Hening
-              </button>
-              <button
-                type="button"
-                onClick={() => setAmbientKind("RAIN")}
-                className={`px-2 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer ${
-                  ambientKind === "RAIN" ? "bg-background text-foreground shadow-xs font-medium" : "text-muted-foreground"
-                }`}
-              >
-                <CloudRain className="h-3 w-3" />
-                Hujan
-              </button>
-              <button
-                type="button"
-                onClick={() => setAmbientKind("DRONE")}
-                className={`px-2 py-1 rounded-md inline-flex items-center gap-1 cursor-pointer ${
-                  ambientKind === "DRONE" ? "bg-background text-foreground shadow-xs font-medium" : "text-muted-foreground"
-                }`}
-              >
-                <Waves className="h-3 w-3" />
-                Harmoni
-              </button>
-            </div>
-
-            {supportsVibrate && (
-              <button
-                type="button"
-                onClick={() => setHapticEnabled((v) => !v)}
-                className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer transition-colors ${
-                  hapticEnabled
-                    ? "bg-primary/10 text-primary border-primary/30"
-                    : "bg-muted/25 text-muted-foreground border-border"
-                }`}
-              >
-                <Smartphone className="h-3.5 w-3.5" />
-                Getar
-              </button>
-            )}
+            {renderSoundControl(false)}
           </div>
 
           {/* Check-in Mood Awal saat IDLE */}

@@ -29,7 +29,11 @@ import {
   startRepeatingAlarm,
   stopRepeatingAlarm,
   playAlarmSample,
+  startAmbientSound,
+  setAmbientSoundVolume,
+  stopAmbientSound,
 } from "@/lib/focus/sounds";
+import type { AmbientSoundKind } from "@/lib/focus/ambient-presets";
 import {
   resolveFocusSessionProgress,
   getFocusClock,
@@ -128,6 +132,10 @@ interface FocusTimerContextType {
   // Notifications & Sound
   soundEnabled: boolean;
   setSoundEnabled: (enabled: boolean) => void;
+  ambientSound: AmbientSoundKind;
+  setAmbientSound: (kind: AmbientSoundKind) => void;
+  ambientVolume: number;
+  setAmbientVolume: (volume: number) => void;
   soundVolume: number;
   setSoundVolume: (volume: number) => void;
   alertIntensity: AlertIntensity;
@@ -153,6 +161,7 @@ const FocusTimerContext = React.createContext<FocusTimerContextType | null>(null
 const STORAGE_KEY_BREAK = "class1b_focus_break_state";
 const STORAGE_KEY_SOUND = "class1b_focus_sound_enabled";
 const STORAGE_KEY_NOTIF = "class1b_focus_notif_enabled";
+const STORAGE_KEY_AMBIENT_VOL = "class1b_focus_ambient_volume";
 
 // Polyfill type for Document Picture-in-Picture
 interface DocumentPictureInPictureOptions {
@@ -230,8 +239,15 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
 
   // Sound & Notification Preferences
   const [soundEnabled, setSoundEnabledState] = React.useState<boolean>(true);
+  const [ambientSound, setAmbientSoundState] = React.useState<AmbientSoundKind>("NONE");
+  const [ambientVolume, setAmbientVolumeState] = React.useState<number>(60);
+  const ambientVolumeRef = React.useRef<number>(60);
   const [notificationsEnabled, setNotificationsEnabledState] = React.useState<boolean>(false);
   const [isAlarmActive, setIsAlarmActive] = React.useState<boolean>(false);
+
+  React.useEffect(() => {
+    ambientVolumeRef.current = ambientVolume;
+  }, [ambientVolume]);
 
   // Document Picture-in-Picture state
   const [pipWindow, setPipWindow] = React.useState<Window | null>(null);
@@ -276,6 +292,15 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
 
       const savedNotif = localStorage.getItem(STORAGE_KEY_NOTIF);
       if (savedNotif !== null) setNotificationsEnabledState(savedNotif === "true");
+
+      const savedAmbientVol = localStorage.getItem(STORAGE_KEY_AMBIENT_VOL);
+      if (savedAmbientVol !== null) {
+        const parsedVol = Number(savedAmbientVol);
+        if (Number.isFinite(parsedVol) && parsedVol >= 5 && parsedVol <= 100) {
+          setAmbientVolumeState(parsedVol);
+          ambientVolumeRef.current = parsedVol;
+        }
+      }
 
       const savedBreak = localStorage.getItem(STORAGE_KEY_BREAK);
       if (savedBreak) {
@@ -339,6 +364,28 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       localStorage.setItem(STORAGE_KEY_SOUND, String(enabled));
     }
   };
+
+  const setAmbientSound = React.useCallback((kind: AmbientSoundKind) => {
+    setAmbientSoundState(kind);
+    startAmbientSound(kind, ambientVolumeRef.current);
+  }, []);
+
+  const setAmbientVolume = React.useCallback((volume: number) => {
+    const clamped = Math.max(5, Math.min(100, Math.round(volume)));
+    setAmbientVolumeState(clamped);
+    ambientVolumeRef.current = clamped;
+    setAmbientSoundVolume(clamped);
+    if (typeof window !== "undefined") {
+      localStorage.setItem(STORAGE_KEY_AMBIENT_VOL, String(clamped));
+    }
+  }, []);
+
+  // Hentikan ambient bila provider benar-benar unmount (mis. logout dari /home)
+  React.useEffect(() => {
+    return () => {
+      stopAmbientSound();
+    };
+  }, []);
 
   const setSoundVolume = (volume: number) => {
     setPreferences((prev) => (prev ? { ...prev, soundVolume: volume } : null));
@@ -1291,6 +1338,10 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
 
         soundEnabled,
         setSoundEnabled,
+        ambientSound,
+        setAmbientSound,
+        ambientVolume,
+        setAmbientVolume,
         soundVolume: preferences?.soundVolume ?? 80,
         setSoundVolume,
         alertIntensity: preferences?.alertIntensity || AlertIntensity.NORMAL,

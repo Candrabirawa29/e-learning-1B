@@ -4,6 +4,7 @@ import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useFocusTimer } from "./FocusTimerContext";
+import { AmbientSoundPopover } from "./AmbientSoundPopover";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { getFocusView } from "@/lib/focus/session-logic";
@@ -40,14 +41,52 @@ export function MiniFocusFloatingWidget() {
     isPipSupported,
     isPipActive,
     requestPip,
+    ambientSound,
+    setAmbientSound,
+    ambientVolume,
+    setAmbientVolume,
   } = useFocusTimer();
 
-  // 1. Jangan tampilkan jika pengguna berada di /home/focus
+  // 1. Jangan tampilkan jika pengguna berada di /home/focus atau /home/breathing (sudah ada kontrol suara masing-masing)
   if (pathname === "/home/focus") {
     return null;
   }
 
-  // 2. Pengaturan pengguna: bila floatMode === OFF, sembunyikan widget
+  // 2. Pengaturan pengguna: bila floatMode === OFF, tetap sembunyikan timer kecuali ada suara latar berjalan
+  const hasActiveSession = Boolean(activeSession);
+  const hasFocusOrBreak = hasActiveSession || isBreakActive;
+
+  if (!hasFocusOrBreak && ambientSound !== "NONE") {
+    return (
+      <aside
+        aria-label="Kontrol Suara Latar Fokus"
+        className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] right-[calc(1rem+env(safe-area-inset-right))] z-40 animate-in fade-in slide-in-from-bottom-3 duration-300"
+      >
+        <div className="flex items-center gap-1.5 backdrop-blur-md border shadow-lg px-2.5 py-1.5 rounded-full text-xs bg-background/95 text-foreground border-border">
+          <AmbientSoundPopover
+            ambientKind={ambientSound}
+            onSelectAmbient={setAmbientSound}
+            ambientVolume={ambientVolume}
+            onVolumeChange={setAmbientVolume}
+            align="end"
+            side="top"
+            triggerClassName="border-none h-7 px-2"
+          />
+          <Link href="/home/focus">
+            <Button
+              size="icon"
+              variant="ghost"
+              className="h-7 w-7 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted"
+              title="Buka Ruang Fokus"
+            >
+              <ExternalLink className="h-3.5 w-3.5" />
+            </Button>
+          </Link>
+        </div>
+      </aside>
+    );
+  }
+
   if (preferences?.floatMode === FloatMode.OFF) {
     return null;
   }
@@ -58,8 +97,7 @@ export function MiniFocusFloatingWidget() {
   }
 
   // 4. Tampilkan hanya jika ada sesi fokus aktif atau istirahat
-  const hasActiveSession = Boolean(activeSession);
-  if (!hasActiveSession && !isBreakActive) {
+  if (!hasFocusOrBreak) {
     return null;
   }
 
@@ -185,6 +223,18 @@ export function MiniFocusFloatingWidget() {
               )}
             </Button>
           )}
+
+          {/* Quick Ambient Sound Control */}
+          <AmbientSoundPopover
+            ambientKind={ambientSound}
+            onSelectAmbient={setAmbientSound}
+            ambientVolume={ambientVolume}
+            onVolumeChange={setAmbientVolume}
+            align="end"
+            side="top"
+            buttonLabel=""
+            triggerClassName="h-7 px-2 rounded-full border-none bg-transparent hover:bg-muted text-muted-foreground hover:text-foreground"
+          />
 
           {/* Picture-in-Picture Button */}
           {isPipSupported && (

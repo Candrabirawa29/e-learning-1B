@@ -3,9 +3,21 @@
  * Works natively in all modern browsers without external asset files.
  */
 
+import type { AmbientSoundKind } from "@/lib/focus/ambient-presets";
+
 export type AlertIntensityLevel = "SOFT" | "NORMAL" | "STRONG";
 export type BreathSoundPhase = "INHALE" | "HOLD_IN" | "EXHALE" | "HOLD_OUT";
-export type BreathingAmbientKind = "NONE" | "RAIN" | "DRONE";
+export type { AmbientSoundKind };
+export type BreathingAmbientKind = AmbientSoundKind;
+
+const AMBIENT_GAIN_MAP: Record<Exclude<AmbientSoundKind, "NONE">, number> = {
+  RAIN: 0.16,
+  STORM: 0.18,
+  DRONE: 0.075,
+  NATURE: 0.14,
+  WATERFALL: 0.17,
+  OCEAN: 0.18,
+};
 
 class SoundEffects {
   private ctx: AudioContext | null = null;
@@ -14,7 +26,7 @@ class SoundEffects {
   private isAlarmPlaying = false;
   private ambientGain: GainNode | null = null;
   private ambientStopCleanup: (() => void) | null = null;
-  private activeAmbientKind: BreathingAmbientKind = "NONE";
+  private activeAmbientKind: AmbientSoundKind = "NONE";
 
   private getContext(): AudioContext | null {
     if (typeof window === "undefined") return null;
@@ -286,115 +298,334 @@ class SoundEffects {
     osc.stop(now + 0.35);
   }
 
+  private createFilteredNoiseSource(
+    ctx: AudioContext,
+    durationSec: number,
+    damping: number,
+    gainMultiplier: number
+  ): AudioBufferSourceNode {
+    const bufferSize = ctx.sampleRate * durationSec;
+    const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+    const output = noiseBuffer.getChannelData(0);
+    let lastOut = 0;
+    for (let i = 0; i < bufferSize; i++) {
+      const white = Math.random() * 2 - 1;
+      output[i] = (lastOut + damping * white) / (1 + damping);
+      lastOut = output[i];
+      output[i] *= gainMultiplier;
+    }
+
+    const source = ctx.createBufferSource();
+    source.buffer = noiseBuffer;
+    source.loop = true;
+    return source;
+  }
+
+  private safeDisconnect(nodes: AudioNode[], sources: Array<{ stop: () => void }>) {
+    for (const s of sources) {
+      try {
+        s.stop();
+      } catch {
+        // Ignore already-stopped audio source
+      }
+    }
+    for (const n of nodes) {
+      try {
+        n.disconnect();
+      } catch {
+        // Ignore already-disconnected node
+      }
+    }
+  }
+
   /**
-   * Generator suara latar sintetis untuk meditasi tanpa file MP3 eksternal
+   * Generator suara latar sintetis untuk fokus Pomodoro & meditasi Box Breathing tanpa file MP3 eksternal.
    */
-  startBreathingAmbient(kind: BreathingAmbientKind, volumePercent: number = 60) {
+  startAmbientSound(kind: AmbientSoundKind, volumePercent: number = 60) {
     if (kind === "NONE") {
-      this.stopBreathingAmbient();
+      this.stopAmbientSound();
       return;
     }
 
     if (this.activeAmbientKind === kind && this.ambientGain) {
-      this.setBreathingAmbientVolume(volumePercent);
+      this.setAmbientSoundVolume(volumePercent);
       return;
     }
 
-    this.stopBreathingAmbient();
+    this.stopAmbientSound();
     const ctx = this.getContext();
     if (!ctx) return;
 
     const vol = Math.max(0, Math.min(100, volumePercent)) / 100;
     const now = ctx.currentTime;
     const masterGain = ctx.createGain();
-    const targetGain = (kind === "RAIN" ? 0.16 : 0.07) * vol;
+    const baseTarget = AMBIENT_GAIN_MAP[kind];
 
     masterGain.gain.setValueAtTime(0.0001, now);
-    masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, targetGain), now + 0.6);
+    masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, baseTarget * vol), now + 0.6);
     masterGain.connect(ctx.destination);
 
+    const activeNodes: AudioNode[] = [];
+    const activeSources: Array<{ stop: () => void }> = [];
+    const activeIntervals: Array<ReturnType<typeof setInterval>> = [];
+
     if (kind === "RAIN") {
-      // Pink/brown-tinted noise buffer 3 detik dengan lowpass filter hangat
-      const bufferSize = ctx.sampleRate * 3;
-      const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
-      const output = noiseBuffer.getChannelData(0);
-      let lastOut = 0;
-      for (let i = 0; i < bufferSize; i++) {
-        const white = Math.random() * 2 - 1;
-        output[i] = (lastOut + 0.03 * white) / 1.03;
-        lastOut = output[i];
-        output[i] *= 2.8;
-      }
+      const src = this.createFilteredNoiseSource(ctx, 3, 0.035, 2.8);
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = "lowpass";
+      lowpass.frequency.setValueAtTime(720, now);
 
-      const noiseSource = ctx.createBufferSource();
-      noiseSource.buffer = noiseBuffer;
-      noiseSource.loop = true;
+      const shimmerFilter = ctx.createBiquadFilter();
+      shimmerFilter.type = "bandpass";
+      shimmerFilter.frequency.setValueAtTime(2300, now);
+      shimmerFilter.Q.setValueAtTime(1.1, now);
 
+      const shimmerGain = ctx.createGain();
+      shimmerGain.gain.setValueAtTime(0.14, now);
+
+      src.connect(lowpass);
+      lowpass.connect(masterGain);
+      src.connect(shimmerFilter);
+      shimmerFilter.connect(shimmerGain);
+      shimmerGain.connect(masterGain);
+
+      src.start(now);
+      activeSources.push(src);
+      activeNodes.push(src, lowpass, shimmerFilter, shimmerGain);
+    } else if (kind === "STORM") {
+      const rainSrc = this.createFilteredNoiseSource(ctx, 4, 0.025, 3.2);
+      const heavyRainFilter = ctx.createBiquadFilter();
+      heavyRainFilter.type = "lowpass";
+      heavyRainFilter.frequency.setValueAtTime(520, now);
+
+      const subFilter = ctx.createBiquadFilter();
+      subFilter.type = "lowpass";
+      subFilter.frequency.setValueAtTime(115, now);
+
+      const subGain = ctx.createGain();
+      subGain.gain.setValueAtTime(0.45, now);
+
+      rainSrc.connect(heavyRainFilter);
+      heavyRainFilter.connect(masterGain);
+      rainSrc.connect(subFilter);
+      subFilter.connect(subGain);
+      subGain.connect(masterGain);
+      rainSrc.start(now);
+
+      activeSources.push(rainSrc);
+      activeNodes.push(rainSrc, heavyRainFilter, subFilter, subGain);
+
+      // Gemuruh guntur halus berjeda acak di kejauhan
+      const thunderInterval = setInterval(() => {
+        if (!this.ambientGain || this.activeAmbientKind !== "STORM") return;
+        const t = ctx.currentTime;
+        const thunderSrc = this.createFilteredNoiseSource(ctx, 2, 0.015, 3.6);
+        const thunderFilter = ctx.createBiquadFilter();
+        thunderFilter.type = "lowpass";
+        thunderFilter.frequency.setValueAtTime(88, t);
+        thunderFilter.frequency.exponentialRampToValueAtTime(42, t + 3.2);
+
+        const thunderGain = ctx.createGain();
+        thunderGain.gain.setValueAtTime(0.0001, t);
+        thunderGain.gain.linearRampToValueAtTime(0.65, t + 0.9);
+        thunderGain.gain.exponentialRampToValueAtTime(0.0001, t + 3.6);
+
+        thunderSrc.connect(thunderFilter);
+        thunderFilter.connect(thunderGain);
+        thunderGain.connect(masterGain);
+        thunderSrc.start(t);
+        thunderSrc.stop(t + 3.8);
+      }, 9500);
+
+      activeIntervals.push(thunderInterval);
+    } else if (kind === "DRONE") {
+      const osc1 = ctx.createOscillator();
+      const osc2 = ctx.createOscillator();
+      const osc3 = ctx.createOscillator();
       const filter = ctx.createBiquadFilter();
+      const thirdGain = ctx.createGain();
+      const lfo = ctx.createOscillator();
+      const lfoGain = ctx.createGain();
+      const padGain = ctx.createGain();
+
+      osc1.type = "sine";
+      osc1.frequency.setValueAtTime(174.0, now);
+      osc2.type = "sine";
+      osc2.frequency.setValueAtTime(261.63, now);
+      osc3.type = "sine";
+      osc3.frequency.setValueAtTime(329.63, now);
+      thirdGain.gain.setValueAtTime(0.4, now);
+
       filter.type = "lowpass";
-      filter.frequency.setValueAtTime(680, now);
+      filter.frequency.setValueAtTime(410, now);
 
-      noiseSource.connect(filter);
-      filter.connect(masterGain);
-      noiseSource.start(now);
+      padGain.gain.setValueAtTime(0.88, now);
+      lfo.type = "sine";
+      lfo.frequency.setValueAtTime(0.12, now);
+      lfoGain.gain.setValueAtTime(0.12, now);
 
-      this.ambientGain = masterGain;
-      this.activeAmbientKind = kind;
-      this.ambientStopCleanup = () => {
-        try {
-          noiseSource.stop();
-          noiseSource.disconnect();
-          filter.disconnect();
-        } catch {
-          // Abaikan node yang sudah berhenti
-        }
-      };
-      return;
+      osc1.connect(filter);
+      osc2.connect(filter);
+      osc3.connect(thirdGain);
+      thirdGain.connect(filter);
+      filter.connect(padGain);
+      lfo.connect(lfoGain);
+      lfoGain.connect(padGain.gain);
+      padGain.connect(masterGain);
+
+      osc1.start(now);
+      osc2.start(now);
+      osc3.start(now);
+      lfo.start(now);
+
+      activeSources.push(osc1, osc2, osc3, lfo);
+      activeNodes.push(osc1, osc2, osc3, thirdGain, filter, lfo, lfoGain, padGain);
+    } else if (kind === "NATURE") {
+      const windSrc = this.createFilteredNoiseSource(ctx, 4, 0.04, 2.6);
+      const canopyFilter = ctx.createBiquadFilter();
+      canopyFilter.type = "bandpass";
+      canopyFilter.frequency.setValueAtTime(460, now);
+      canopyFilter.Q.setValueAtTime(1.3, now);
+
+      const breezeLfo = ctx.createOscillator();
+      const breezeLfoGain = ctx.createGain();
+      breezeLfo.type = "sine";
+      breezeLfo.frequency.setValueAtTime(0.09, now);
+      breezeLfoGain.gain.setValueAtTime(140, now);
+
+      breezeLfo.connect(breezeLfoGain);
+      breezeLfoGain.connect(canopyFilter.frequency);
+      windSrc.connect(canopyFilter);
+      canopyFilter.connect(masterGain);
+
+      windSrc.start(now);
+      breezeLfo.start(now);
+      activeSources.push(windSrc, breezeLfo);
+      activeNodes.push(windSrc, canopyFilter, breezeLfo, breezeLfoGain);
+
+      // Kicau burung hutan jauh yang lembut
+      const birdInterval = setInterval(() => {
+        if (!this.ambientGain || this.activeAmbientKind !== "NATURE") return;
+        const t = ctx.currentTime;
+        const chirpFreq = 1850 + Math.random() * 650;
+        [0, 0.16].forEach((offset, idx) => {
+          const osc = ctx.createOscillator();
+          const gain = ctx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(chirpFreq + idx * 180, t + offset);
+          osc.frequency.exponentialRampToValueAtTime(chirpFreq * 1.18, t + offset + 0.09);
+
+          gain.gain.setValueAtTime(0.0001, t + offset);
+          gain.gain.linearRampToValueAtTime(0.055, t + offset + 0.025);
+          gain.gain.exponentialRampToValueAtTime(0.0001, t + offset + 0.13);
+
+          osc.connect(gain);
+          gain.connect(masterGain);
+          osc.start(t + offset);
+          osc.stop(t + offset + 0.14);
+        });
+      }, 6200);
+
+      activeIntervals.push(birdInterval);
+    } else if (kind === "WATERFALL") {
+      const src = this.createFilteredNoiseSource(ctx, 3, 0.055, 2.4);
+      const lowpass = ctx.createBiquadFilter();
+      lowpass.type = "lowpass";
+      lowpass.frequency.setValueAtTime(1350, now);
+
+      const warmth = ctx.createBiquadFilter();
+      warmth.type = "lowshelf";
+      warmth.frequency.setValueAtTime(220, now);
+      warmth.gain.setValueAtTime(4, now);
+
+      src.connect(warmth);
+      warmth.connect(lowpass);
+      lowpass.connect(masterGain);
+      src.start(now);
+
+      activeSources.push(src);
+      activeNodes.push(src, warmth, lowpass);
+    } else if (kind === "OCEAN") {
+      const oceanSrc = this.createFilteredNoiseSource(ctx, 5, 0.022, 3.4);
+
+      const floorFilter = ctx.createBiquadFilter();
+      floorFilter.type = "lowpass";
+      floorFilter.frequency.setValueAtTime(340, now);
+      const floorGain = ctx.createGain();
+      floorGain.gain.setValueAtTime(0.24, now);
+
+      const waveFilter = ctx.createBiquadFilter();
+      waveFilter.type = "lowpass";
+      waveFilter.frequency.setValueAtTime(560, now);
+
+      const waveGain = ctx.createGain();
+      waveGain.gain.setValueAtTime(0.5, now);
+
+      const waveLfo = ctx.createOscillator();
+      waveLfo.type = "sine";
+      waveLfo.frequency.setValueAtTime(0.11, now); // ~9 detik per alunan ombak
+
+      const ampLfoGain = ctx.createGain();
+      ampLfoGain.gain.setValueAtTime(0.36, now);
+
+      const freqLfoGain = ctx.createGain();
+      freqLfoGain.gain.setValueAtTime(300, now);
+
+      oceanSrc.connect(floorFilter);
+      floorFilter.connect(floorGain);
+      floorGain.connect(masterGain);
+
+      oceanSrc.connect(waveFilter);
+      waveFilter.connect(waveGain);
+      waveGain.connect(masterGain);
+
+      waveLfo.connect(ampLfoGain);
+      ampLfoGain.connect(waveGain.gain);
+      waveLfo.connect(freqLfoGain);
+      freqLfoGain.connect(waveFilter.frequency);
+
+      oceanSrc.start(now);
+      waveLfo.start(now);
+
+      activeSources.push(oceanSrc, waveLfo);
+      activeNodes.push(
+        oceanSrc,
+        floorFilter,
+        floorGain,
+        waveFilter,
+        waveGain,
+        waveLfo,
+        ampLfoGain,
+        freqLfoGain
+      );
     }
-
-    // DRONE: pad harmonis 174Hz + 261.63Hz lewat lowpass halus
-    const osc1 = ctx.createOscillator();
-    const osc2 = ctx.createOscillator();
-    const filter = ctx.createBiquadFilter();
-
-    osc1.type = "sine";
-    osc1.frequency.setValueAtTime(174.0, now);
-    osc2.type = "sine";
-    osc2.frequency.setValueAtTime(261.63, now);
-
-    filter.type = "lowpass";
-    filter.frequency.setValueAtTime(420, now);
-
-    osc1.connect(filter);
-    osc2.connect(filter);
-    filter.connect(masterGain);
-
-    osc1.start(now);
-    osc2.start(now);
 
     this.ambientGain = masterGain;
     this.activeAmbientKind = kind;
     this.ambientStopCleanup = () => {
-      try {
-        osc1.stop();
-        osc2.stop();
-        osc1.disconnect();
-        osc2.disconnect();
-        filter.disconnect();
-      } catch {
-        // Abaikan node yang sudah berhenti
+      for (const timer of activeIntervals) {
+        clearInterval(timer);
       }
+      this.safeDisconnect(activeNodes, activeSources);
     };
   }
 
-  setBreathingAmbientVolume(volumePercent: number) {
+  startBreathingAmbient(kind: AmbientSoundKind, volumePercent: number = 60) {
+    this.startAmbientSound(kind, volumePercent);
+  }
+
+  setAmbientSoundVolume(volumePercent: number) {
     if (!this.ctx || !this.ambientGain || this.activeAmbientKind === "NONE") return;
     const vol = Math.max(0, Math.min(100, volumePercent)) / 100;
-    const targetGain = (this.activeAmbientKind === "RAIN" ? 0.16 : 0.07) * vol;
+    const targetGain = AMBIENT_GAIN_MAP[this.activeAmbientKind] * vol;
     this.ambientGain.gain.setTargetAtTime(Math.max(0.0001, targetGain), this.ctx.currentTime, 0.1);
   }
 
-  stopBreathingAmbient() {
+  setBreathingAmbientVolume(volumePercent: number) {
+    this.setAmbientSoundVolume(volumePercent);
+  }
+
+  stopAmbientSound() {
     const cleanup = this.ambientStopCleanup;
     const gain = this.ambientGain;
     this.ambientStopCleanup = null;
@@ -422,6 +653,10 @@ class SoundEffects {
       cleanup?.();
     }
   }
+
+  stopBreathingAmbient() {
+    this.stopAmbientSound();
+  }
 }
 
 export const soundEffects = new SoundEffects();
@@ -446,14 +681,26 @@ export function playBreathPhaseCue(phase: BreathSoundPhase, volumePercent: numbe
   soundEffects.playBreathPhaseCue(phase, volumePercent);
 }
 
+export function startAmbientSound(kind: AmbientSoundKind, volumePercent: number = 60) {
+  soundEffects.startAmbientSound(kind, volumePercent);
+}
+
+export function stopAmbientSound() {
+  soundEffects.stopAmbientSound();
+}
+
+export function setAmbientSoundVolume(volumePercent: number) {
+  soundEffects.setAmbientSoundVolume(volumePercent);
+}
+
 export function startBreathingAmbient(kind: BreathingAmbientKind, volumePercent: number = 60) {
-  soundEffects.startBreathingAmbient(kind, volumePercent);
+  soundEffects.startAmbientSound(kind, volumePercent);
 }
 
 export function stopBreathingAmbient() {
-  soundEffects.stopBreathingAmbient();
+  soundEffects.stopAmbientSound();
 }
 
 export function setBreathingAmbientVolume(volumePercent: number) {
-  soundEffects.setBreathingAmbientVolume(volumePercent);
+  soundEffects.setAmbientSoundVolume(volumePercent);
 }

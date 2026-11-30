@@ -42,6 +42,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { BoxBreathingStudio } from "@/components/focus/BoxBreathingStudio";
+import { AmbientSoundPopover } from "@/components/focus/AmbientSoundPopover";
 import { Input } from "@/components/ui/input";
 import { FocusMode, FocusSessionStatus, CourseKind } from "@prisma/client";
 import {
@@ -267,6 +268,10 @@ export function FocusTimerDisplay({ courses, tasks }: FocusTimerDisplayProps) {
     startBreak,
     soundEnabled,
     setSoundEnabled,
+    ambientSound,
+    setAmbientSound,
+    ambientVolume,
+    setAmbientVolume,
     notificationsEnabled,
     requestNotificationPermission,
     completedCycles,
@@ -441,7 +446,16 @@ export function FocusTimerDisplay({ courses, tasks }: FocusTimerDisplayProps) {
           )}
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {/* Suara Latar Independen untuk Fokus/Pomodoro */}
+          <AmbientSoundPopover
+            ambientKind={ambientSound}
+            onSelectAmbient={setAmbientSound}
+            ambientVolume={ambientVolume}
+            onVolumeChange={setAmbientVolume}
+            align="end"
+          />
+
           {/* PiP Button */}
           {isPipSupported && (isFocus || isBreakActive) && (
             <Button

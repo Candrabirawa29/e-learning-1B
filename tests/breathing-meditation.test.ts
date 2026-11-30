@@ -11,6 +11,11 @@ import {
   normalizeBreathingTiming,
   summarizeBreathingSessions,
 } from "../src/lib/focus/breathing-logic";
+import {
+  AMBIENT_SOUND_PRESETS,
+  AMBIENT_SOUND_PRESET_MAP,
+  isValidAmbientSoundKind,
+} from "../src/lib/focus/ambient-presets";
 import { buildAiSystemInstruction } from "../src/lib/analytics/ai-persona";
 
 describe("Box Breathing Meditation Engine & Ecosystem Integration", () => {
@@ -180,5 +185,58 @@ describe("Box Breathing Meditation Engine & Ecosystem Integration", () => {
     assert.ok(sidebarSource.includes("/home/breathing"));
     assert.ok(focusDisplaySource.includes("POMODORO_BREAK"));
     assert.ok(analyticsClientSource.includes("breathingSummary"));
+  });
+
+  test("6. AMBIENT_SOUND_PRESETS menyediakan seluruh 7 suasana suara & visual Zen Mode lengkap", () => {
+    const keys = AMBIENT_SOUND_PRESETS.map((p) => p.key);
+    assert.deepStrictEqual(keys, [
+      "NONE",
+      "RAIN",
+      "STORM",
+      "DRONE",
+      "NATURE",
+      "WATERFALL",
+      "OCEAN",
+    ]);
+
+    for (const preset of AMBIENT_SOUND_PRESETS) {
+      assert.strictEqual(isValidAmbientSoundKind(preset.key), true);
+      assert.ok(preset.zenGradientClass.length > 0);
+      assert.strictEqual(AMBIENT_SOUND_PRESET_MAP[preset.key].key, preset.key);
+    }
+
+    assert.strictEqual(isValidAmbientSoundKind("INVALID"), false);
+  });
+
+  test("7. Pengaturan suara terpadu, background fullscreen Zen Mode, dan audio independen Pomodoro terhubung rapi", () => {
+    const studioSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/focus/BoxBreathingStudio.tsx"),
+      "utf8"
+    );
+    const contextSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/focus/FocusTimerContext.tsx"),
+      "utf8"
+    );
+    const focusDisplaySource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/focus/FocusTimerDisplay.tsx"),
+      "utf8"
+    );
+    const miniWidgetSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/focus/MiniFocusFloatingWidget.tsx"),
+      "utf8"
+    );
+    const zenBackdropSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/focus/AmbientZenBackdrop.tsx"),
+      "utf8"
+    );
+
+    assert.ok(studioSource.includes("AmbientSoundPopover"));
+    assert.ok(studioSource.includes("AmbientZenBackdrop"));
+    assert.ok(zenBackdropSource.includes("opacity-50"));
+    assert.ok(zenBackdropSource.includes('ambientKind === "OCEAN"'));
+    assert.ok(contextSource.includes("ambientSound"));
+    assert.ok(contextSource.includes("setAmbientSound"));
+    assert.ok(focusDisplaySource.includes("AmbientSoundPopover"));
+    assert.ok(miniWidgetSource.includes("AmbientSoundPopover"));
   });
 });
