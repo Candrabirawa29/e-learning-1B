@@ -135,6 +135,7 @@ model Profile {
   aiUsages             AiUsage[]         @relation("UserAiUsage")
   aiChatMessages       AiChatMessage[]   @relation("UserAiChatMessages")
   glossaryTerms        GlossaryTerm[]    @relation("UserGlossaryTerms")
+  breathingSessions    BreathingSession[] @relation("UserBreathingSessions")
 
   @@map("profiles")
 }
@@ -510,4 +511,25 @@ model GlossaryTerm {
   @@index([userId, archivedAt])
   @@index([userId, courseId])
   @@map("glossary_terms")
+}
+
+model BreathingSession {
+  id          String   @id @default(uuid())
+  userId      String
+  patternKey  String
+  inhaleSec   Int
+  holdInSec   Int
+  exhaleSec   Int
+  holdOutSec  Int
+  cycles      Int
+  durationSec Int
+  moodBefore  String?
+  moodAfter   String?
+  source      String   @default("STANDALONE")
+  completedAt DateTime @default(now())
+
+  user Profile @relation("UserBreathingSessions", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, completedAt])
+  @@map("breathing_sessions")
 }

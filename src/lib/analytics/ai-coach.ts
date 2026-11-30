@@ -5,6 +5,7 @@ import {
   getCourseBreakdown,
   getSessionCompletionRatio,
   getWeeklyTrendRecords,
+  getBreathingAnalyticsSummary,
 } from "@/lib/analytics/study-queries";
 import {
   calculateTolerantStreak,
@@ -437,6 +438,14 @@ export async function buildUserStudyContext(
     }));
   }
 
+  // 7b. Ringkasan sesi relaksasi Box Breathing 14 hari terakhir
+  const fourteenDaysAgoKey = offsetDateKey(todayKey, -13);
+  const breathingSummary = await getBreathingAnalyticsSummary(
+    userId,
+    fourteenDaysAgoKey,
+    todayKey
+  );
+
   return {
     zone: "Asia/Jakarta (WIB)",
     today: todayKey,
@@ -464,6 +473,12 @@ export async function buildUserStudyContext(
       date: d.day_key,
       minutes: d.total_minutes,
     })),
+    recoveryBreathing: {
+      sessionsLast14Days: breathingSummary.totalSessions,
+      minutesLast14Days: breathingSummary.totalMinutes,
+      moodImprovedSessions: breathingSummary.moodImprovedCount,
+      lastMoodAfter: breathingSummary.lastMoodAfter,
+    },
     notes: sessionNotes,
   };
 }

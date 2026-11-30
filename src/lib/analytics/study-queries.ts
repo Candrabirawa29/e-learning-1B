@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { Prisma } from "@prisma/client";
 import { visibleCoursesSql } from "@/lib/courses/course-filter";
+import { BreathingSummaryDto, summarizeBreathingSessions } from "@/lib/focus/breathing-logic";
 
 /**
  * Fragmen SQL untuk mengonversi kolom timestamp Prisma (tanpa zona waktu, menyimpan UTC)
@@ -314,4 +315,53 @@ export async function getWeeklyTrendRecords(
     availableWeeksCount: rows.length,
     weeklyRows,
   };
+}
+
+interface RawBreathingRow {
+  pattern_key: string;
+  cycles: number;
+  duration_sec: number;
+  mood_before: string | null;
+  mood_after: string | null;
+}
+
+/**
+ * Mengambil ringkasan sesi Box Breathing dalam rentang tanggal WIB tertentu.
+ */
+export async function getBreathingAnalyticsSummary(
+  userId: string,
+  startDateKey: string,
+  endDateKey: string
+): Promise<BreathingSummaryDto> {
+  try {
+    const rows = await prisma.$queryRaw<RawBreathingRow[]>(Prisma.sql`
+      SELECT
+        "patternKey" AS pattern_key,
+        "cycles",
+        "durationSec" AS duration_sec,
+        "moodBefore" AS mood_before,
+        "moodAfter" AS mood_after
+      FROM "breathing_sessions"
+      WHERE "userId" = ${userId}
+        AND ${wibLocal('"completedAt"')} >= (${startDateKey} || ' 00:00:00')::timestamp
+        AND ${wibLocal('"completedAt"')} <= (${endDateKey} || ' 23:59:59.999')::timestamp
+      ORDER BY "completedAt" DESC;
+    `);
+
+    return summarizeBreathingSessions(
+      rows.map((r) => ({
+        patternKey: r.pattern_key,
+        cycles: Number(r.cycles) || 0,
+        durationSec: Number(r.duration_sec) || 0,
+        moodBefore: r.mood_before,
+        moodAfter: r.mood_after,
+      }))
+    );
+  } catch (err: unknown) {
+    const e = err as { code?: string; meta?: { code?: string } };
+    if (e?.code === "P2021" || e?.code === "P2022" || e?.meta?.code === "42P01") {
+      return summarizeBreathingSessions([]);
+    }
+    throw err;
+  }
 }

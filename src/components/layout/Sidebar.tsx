@@ -16,6 +16,7 @@ import {
   Timer,
   BarChart2,
   Activity,
+  Wind,
 } from "lucide-react";
 
 interface SidebarNavProps {
@@ -48,6 +49,7 @@ export function SidebarNav({ session, isMobile = false }: SidebarNavProps) {
 
   const studyIntelligenceLinks = [
     { href: "/home/focus", label: "Ruang Fokus", icon: Timer },
+    { href: "/home/breathing", label: "Box Breathing", icon: Wind },
     { href: "/home/study-analytics", label: "Analitik Belajar", icon: BarChart2 },
     { href: "/home/kosakata", label: "Kosakata", icon: BookA },
   ];

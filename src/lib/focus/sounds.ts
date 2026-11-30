@@ -4,12 +4,17 @@
  */
 
 export type AlertIntensityLevel = "SOFT" | "NORMAL" | "STRONG";
+export type BreathSoundPhase = "INHALE" | "HOLD_IN" | "EXHALE" | "HOLD_OUT";
+export type BreathingAmbientKind = "NONE" | "RAIN" | "DRONE";
 
 class SoundEffects {
   private ctx: AudioContext | null = null;
   private alarmInterval: ReturnType<typeof setInterval> | null = null;
   private alarmTimeout: ReturnType<typeof setTimeout> | null = null;
   private isAlarmPlaying = false;
+  private ambientGain: GainNode | null = null;
+  private ambientStopCleanup: (() => void) | null = null;
+  private activeAmbientKind: BreathingAmbientKind = "NONE";
 
   private getContext(): AudioContext | null {
     if (typeof window === "undefined") return null;
@@ -225,6 +230,198 @@ class SoundEffects {
     osc.start(now);
     osc.stop(now + 0.05);
   }
+
+  /**
+   * Nada panduan transisi fase Box Breathing (lembut & tanpa klik keras di speaker)
+   */
+  playBreathPhaseCue(phase: BreathSoundPhase, volumePercent: number = 80) {
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    const vol = Math.max(0, Math.min(100, volumePercent)) / 100;
+    if (vol <= 0) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+
+    if (phase === "INHALE") {
+      // Nada naik hangat C4 -> E4
+      osc.frequency.setValueAtTime(261.63, now);
+      osc.frequency.exponentialRampToValueAtTime(329.63, now + 0.35);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.14 * vol, now + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.52);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.55);
+      return;
+    }
+
+    if (phase === "EXHALE") {
+      // Nada turun menenangkan E4 -> A3
+      osc.frequency.setValueAtTime(329.63, now);
+      osc.frequency.exponentialRampToValueAtTime(220.0, now + 0.42);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.linearRampToValueAtTime(0.14 * vol, now + 0.08);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.62);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.65);
+      return;
+    }
+
+    // HOLD_IN / HOLD_OUT: sentuhan chime lembut
+    const holdFreq = phase === "HOLD_IN" ? 392.0 : 293.66;
+    osc.frequency.setValueAtTime(holdFreq, now);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.08 * vol, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.32);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.35);
+  }
+
+  /**
+   * Generator suara latar sintetis untuk meditasi tanpa file MP3 eksternal
+   */
+  startBreathingAmbient(kind: BreathingAmbientKind, volumePercent: number = 60) {
+    if (kind === "NONE") {
+      this.stopBreathingAmbient();
+      return;
+    }
+
+    if (this.activeAmbientKind === kind && this.ambientGain) {
+      this.setBreathingAmbientVolume(volumePercent);
+      return;
+    }
+
+    this.stopBreathingAmbient();
+    const ctx = this.getContext();
+    if (!ctx) return;
+
+    const vol = Math.max(0, Math.min(100, volumePercent)) / 100;
+    const now = ctx.currentTime;
+    const masterGain = ctx.createGain();
+    const targetGain = (kind === "RAIN" ? 0.16 : 0.07) * vol;
+
+    masterGain.gain.setValueAtTime(0.0001, now);
+    masterGain.gain.linearRampToValueAtTime(Math.max(0.0001, targetGain), now + 0.6);
+    masterGain.connect(ctx.destination);
+
+    if (kind === "RAIN") {
+      // Pink/brown-tinted noise buffer 3 detik dengan lowpass filter hangat
+      const bufferSize = ctx.sampleRate * 3;
+      const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const output = noiseBuffer.getChannelData(0);
+      let lastOut = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        output[i] = (lastOut + 0.03 * white) / 1.03;
+        lastOut = output[i];
+        output[i] *= 2.8;
+      }
+
+      const noiseSource = ctx.createBufferSource();
+      noiseSource.buffer = noiseBuffer;
+      noiseSource.loop = true;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.setValueAtTime(680, now);
+
+      noiseSource.connect(filter);
+      filter.connect(masterGain);
+      noiseSource.start(now);
+
+      this.ambientGain = masterGain;
+      this.activeAmbientKind = kind;
+      this.ambientStopCleanup = () => {
+        try {
+          noiseSource.stop();
+          noiseSource.disconnect();
+          filter.disconnect();
+        } catch {
+          // Abaikan node yang sudah berhenti
+        }
+      };
+      return;
+    }
+
+    // DRONE: pad harmonis 174Hz + 261.63Hz lewat lowpass halus
+    const osc1 = ctx.createOscillator();
+    const osc2 = ctx.createOscillator();
+    const filter = ctx.createBiquadFilter();
+
+    osc1.type = "sine";
+    osc1.frequency.setValueAtTime(174.0, now);
+    osc2.type = "sine";
+    osc2.frequency.setValueAtTime(261.63, now);
+
+    filter.type = "lowpass";
+    filter.frequency.setValueAtTime(420, now);
+
+    osc1.connect(filter);
+    osc2.connect(filter);
+    filter.connect(masterGain);
+
+    osc1.start(now);
+    osc2.start(now);
+
+    this.ambientGain = masterGain;
+    this.activeAmbientKind = kind;
+    this.ambientStopCleanup = () => {
+      try {
+        osc1.stop();
+        osc2.stop();
+        osc1.disconnect();
+        osc2.disconnect();
+        filter.disconnect();
+      } catch {
+        // Abaikan node yang sudah berhenti
+      }
+    };
+  }
+
+  setBreathingAmbientVolume(volumePercent: number) {
+    if (!this.ctx || !this.ambientGain || this.activeAmbientKind === "NONE") return;
+    const vol = Math.max(0, Math.min(100, volumePercent)) / 100;
+    const targetGain = (this.activeAmbientKind === "RAIN" ? 0.16 : 0.07) * vol;
+    this.ambientGain.gain.setTargetAtTime(Math.max(0.0001, targetGain), this.ctx.currentTime, 0.1);
+  }
+
+  stopBreathingAmbient() {
+    const cleanup = this.ambientStopCleanup;
+    const gain = this.ambientGain;
+    this.ambientStopCleanup = null;
+    this.ambientGain = null;
+    this.activeAmbientKind = "NONE";
+
+    if (this.ctx && gain) {
+      const now = this.ctx.currentTime;
+      try {
+        gain.gain.cancelScheduledValues(now);
+        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      } catch {
+        // Abaikan
+      }
+      setTimeout(() => {
+        cleanup?.();
+        try {
+          gain.disconnect();
+        } catch {
+          // Abaikan
+        }
+      }, 170);
+    } else {
+      cleanup?.();
+    }
+  }
 }
 
 export const soundEffects = new SoundEffects();
@@ -243,4 +440,20 @@ export function stopRepeatingAlarm() {
 
 export function playAlarmSample(intensity: AlertIntensityLevel = "NORMAL", volumePercent: number = 80) {
   soundEffects.playAlarmSample(intensity, volumePercent);
+}
+
+export function playBreathPhaseCue(phase: BreathSoundPhase, volumePercent: number = 80) {
+  soundEffects.playBreathPhaseCue(phase, volumePercent);
+}
+
+export function startBreathingAmbient(kind: BreathingAmbientKind, volumePercent: number = 60) {
+  soundEffects.startBreathingAmbient(kind, volumePercent);
+}
+
+export function stopBreathingAmbient() {
+  soundEffects.stopBreathingAmbient();
+}
+
+export function setBreathingAmbientVolume(volumePercent: number) {
+  soundEffects.setBreathingAmbientVolume(volumePercent);
 }

@@ -17,6 +17,7 @@ import {
   getSessionCompletionRatio,
   getWeeklyTrendRecords,
   getFirstSessionDate,
+  getBreathingAnalyticsSummary,
 } from "@/lib/analytics/study-queries";
 import {
   calculateTolerantStreak,
@@ -82,6 +83,7 @@ export async function getStudyAnalyticsDashboard(
     aiQuota,
     coachChatHistory,
     partnerChatHistory,
+    breathingSummary,
   ] = await Promise.all([
     getDailyStudyAggregation(userId, currentStartKey, currentEndKey),
     getDailyStudyAggregation(userId, prevStartKey, prevEndKey),
@@ -96,6 +98,7 @@ export async function getStudyAnalyticsDashboard(
     getAiQuotaStatus(userId, hasUnlimitedAiQuota(session)),
     getAiChatHistory(userId, "COACH"),
     getAiChatHistory(userId, "PARTNER"),
+    getBreathingAnalyticsSummary(userId, currentStartKey, currentEndKey),
   ]);
 
   // 3. Query data Heatmap (53 minggu ke belakang dari hari ini untuk streak & GitHub heatmap)
@@ -309,5 +312,6 @@ export async function getStudyAnalyticsDashboard(
       coach: coachChatHistory,
       partner: partnerChatHistory,
     },
+    breathingSummary,
   };
 }

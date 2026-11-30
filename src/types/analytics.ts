@@ -2,6 +2,7 @@ import { StreakResult, ConsistencyScoreResult, TrendAnalysisResult } from "@/lib
 import { CourseBreakdownRow, TaskBreakdownRow, HourDayMatrixRow } from "@/lib/analytics/study-queries";
 import { StudyPreferenceDto } from "@/types/focus";
 import type { AiPersonaModeType } from "@/lib/analytics/ai-persona";
+import type { BreathingSummaryDto } from "@/lib/focus/breathing-logic";
 
 export interface AiChatMessageDto {
   id: string;
@@ -69,4 +70,5 @@ export interface StudyAnalyticsDashboardData {
     coach: AiChatMessageDto[];
     partner: AiChatMessageDto[];
   };
+  breathingSummary?: BreathingSummaryDto;
 }

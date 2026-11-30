@@ -1,8 +1,10 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { getStudyAnalyticsDashboard } from "@/actions/analytics";
 import { StudyAnalyticsDashboardData } from "@/types/analytics";
+import { getPatternSummaryLabel } from "@/lib/focus/breathing-logic";
 import { StudyKpiCards } from "@/components/analytics/StudyKpiCards";
 import { StudyContributionHeatmap } from "@/components/analytics/StudyContributionHeatmap";
 import { StudyTrendAreaChart } from "@/components/analytics/StudyTrendAreaChart";
@@ -22,6 +24,7 @@ import {
   Minus,
   Clock,
   Lock,
+  Wind,
 } from "lucide-react";
 
 interface StudyAnalyticsClientProps {
@@ -292,6 +295,43 @@ export function StudyAnalyticsClient({ initialData }: StudyAnalyticsClientProps)
               </div>
             </CardContent>
           </Card>
+
+          {/* Kartu Ringkasan Pemulihan Napas (Box Breathing) */}
+          {data.breathingSummary && (
+            <Card className="border shadow-xs bg-sky-500/5 border-sky-500/20">
+              <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                <div className="flex items-start gap-2.5">
+                  <div className="p-2 rounded-lg bg-sky-500/15 text-sky-600 dark:text-sky-400 shrink-0">
+                    <Wind className="h-4 w-4" />
+                  </div>
+                  <div className="space-y-0.5">
+                    <div className="font-semibold text-foreground text-sm flex flex-wrap items-center gap-2">
+                      <span>Pemulihan Napas (Box Breathing)</span>
+                      <Badge variant="outline" className="text-[10px] font-normal">
+                        {periodLabel}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      {data.breathingSummary.totalSessions > 0
+                        ? `${data.breathingSummary.totalSessions} sesi (${data.breathingSummary.totalMinutes} menit · ${data.breathingSummary.totalCycles} siklus) · ${data.breathingSummary.moodImprovedCount} sesi bikin mood membaik${
+                            data.breathingSummary.favoritePatternKey
+                              ? ` · Pola utama: ${getPatternSummaryLabel(data.breathingSummary.favoritePatternKey)}`
+                              : ""
+                          }`
+                        : "Belum ada sesi Box Breathing pada periode ini. Sempatkan jeda napas 1–2 menit saat otak mulai penat."}
+                    </p>
+                  </div>
+                </div>
+
+                <Link href="/home/breathing" className="shrink-0">
+                  <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5 cursor-pointer">
+                    <Wind className="h-3.5 w-3.5 text-sky-500" />
+                    Buka Ruang Napas
+                  </Button>
+                </Link>
+              </CardContent>
+            </Card>
+          )}
 
           {/* Area Chart: Tren Fokus Harian */}
           <StudyTrendAreaChart data={areaChartData} periodLabel={periodLabel} />

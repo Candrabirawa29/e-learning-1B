@@ -36,10 +36,12 @@ import {
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog";
+import { BoxBreathingStudio } from "@/components/focus/BoxBreathingStudio";
 import { Input } from "@/components/ui/input";
 import { FocusMode, FocusSessionStatus, CourseKind } from "@prisma/client";
 import {
@@ -73,6 +75,7 @@ import {
   ChevronDown,
   Info,
   Plus,
+  Wind,
 } from "lucide-react";
 
 export interface CourseOption {
@@ -281,6 +284,7 @@ export function FocusTimerDisplay({ courses, tasks }: FocusTimerDisplayProps) {
 
   const [isEnding, setIsEnding] = React.useState<boolean>(false);
   const [isDiscardDialogOpen, setIsDiscardDialogOpen] = React.useState<boolean>(false);
+  const [isBreakBreathingOpen, setIsBreakBreathingOpen] = React.useState<boolean>(false);
 
   // Belajar Mandiri (EXTRA course) creation state & searchable combobox state
   const [courseList, setCourseList] = React.useState<CourseOption[]>(courses);
@@ -914,6 +918,18 @@ export function FocusTimerDisplay({ courses, tasks }: FocusTimerDisplayProps) {
             {clockView.teksKecil}
           </button>
         )}
+
+        {/* Shortcut Istirahat Sadar saat sedang fase Istirahat Pomodoro */}
+        {isBreakActive && (
+          <button
+            type="button"
+            onClick={() => setIsBreakBreathingOpen(true)}
+            className="mt-1 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-xs font-medium hover:bg-sky-500/15 transition-colors cursor-pointer"
+          >
+            <Wind className="h-3.5 w-3.5" />
+            <span>Istirahat Sadar: Box Breathing 1 Menit</span>
+          </button>
+        )}
       </div>
 
       {/* Kartu Ringkasan Sesi Setelah Akhiri */}
@@ -993,6 +1009,30 @@ export function FocusTimerDisplay({ courses, tasks }: FocusTimerDisplayProps) {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Box Breathing Saat Istirahat Pomodoro */}
+      <Dialog open={isBreakBreathingOpen} onOpenChange={setIsBreakBreathingOpen}>
+        <DialogContent className="sm:max-w-lg max-h-[92vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-base font-semibold flex items-center gap-2">
+              <Wind className="h-4 w-4 text-sky-500" />
+              Istirahat Sadar · Box Breathing
+            </DialogTitle>
+            <DialogDescription className="text-xs">
+              Pulihkan fokus mata &amp; pikiran sementara timer istirahat Pomodoro terus berjalan di latar.
+            </DialogDescription>
+          </DialogHeader>
+
+          <BoxBreathingStudio
+            compact
+            initialVolume={preferences?.soundVolume ?? 80}
+            source="POMODORO_BREAK"
+            defaultPattern="BOX_4444"
+            defaultTargetMinutes={1}
+            onFinishClose={() => setIsBreakBreathingOpen(false)}
+          />
         </DialogContent>
       </Dialog>
     </div>
