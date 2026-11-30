@@ -26,6 +26,7 @@ import {
   parseMemoryJsonResponse,
   shouldTriggerAutoMemoryUpdate,
 } from "../src/lib/analytics/ai-memory";
+import { planChatTruncation } from "../src/lib/analytics/ai-coach";
 import { SafeMarkdown, normalizeLatexDelimiters } from "../src/components/glossary/SafeMarkdown";
 
 describe("AI Study Analyst: Markdown/LaTeX, Mode Coach & Pacar, Unlimited Admin, Chat Persistence", () => {
@@ -257,5 +258,105 @@ describe("AI Study Analyst: Markdown/LaTeX, Mode Coach & Pacar, Unlimited Admin,
     });
     assert.ok(coachAnalysis.includes("ETIKA MEMORI PENGGUNA"));
     assert.ok(coachAnalysis.includes("KAPAN MENAMPILKAN DATA STATISTIK"));
+  });
+
+  test("17. planChatTruncation mode edit memperbarui pesan user target dan memangkas semua pesan setelahnya", () => {
+    const timeline = [
+      { id: "u1", role: "user" as const, content: "Halo coach" },
+      { id: "a1", role: "assistant" as const, content: "Halo! Ada yang bisa dibantu?" },
+      { id: "u2", role: "user" as const, content: "Bahas Matkul A dong" },
+      { id: "a2", role: "assistant" as const, content: "Baik, ini ringkasan Matkul A" },
+      { id: "u3", role: "user" as const, content: "Lanjut tips pomodoro" },
+    ];
+
+    const planMiddle = planChatTruncation(timeline, "u2", "edit", "  Bahas Matkul B saja  ");
+    assert.strictEqual(planMiddle.ok, true);
+    if (planMiddle.ok) {
+      assert.strictEqual(planMiddle.prompt, "Bahas Matkul B saja");
+      assert.deepStrictEqual(planMiddle.deleteIds, ["a2", "u3"]);
+      assert.deepStrictEqual(
+        planMiddle.contextMessages.map((m) => [m.id, m.content]),
+        [
+          ["u1", "Halo coach"],
+          ["a1", "Halo! Ada yang bisa dibantu?"],
+          ["u2", "Bahas Matkul B saja"],
+        ]
+      );
+    }
+
+    const planFirst = planChatTruncation(timeline, "u1", "edit", "Mulai ulang dari awal");
+    assert.strictEqual(planFirst.ok, true);
+    if (planFirst.ok) {
+      assert.deepStrictEqual(planFirst.deleteIds, ["a1", "u2", "a2", "u3"]);
+      assert.deepStrictEqual(planFirst.contextMessages, [
+        { id: "u1", role: "user", content: "Mulai ulang dari awal" },
+      ]);
+    }
+  });
+
+  test("18. planChatTruncation mode retry menghapus jawaban asisten target + kelanjutannya dan memakai prompt user sebelumnya", () => {
+    const timeline = [
+      { id: "u1", role: "user" as const, content: "Bikinkan jadwal belajar" },
+      { id: "a1", role: "assistant" as const, content: "Jawaban versi 1" },
+      { id: "u2", role: "user" as const, content: "Buat lebih ringkas" },
+      { id: "a2", role: "assistant" as const, content: "Jawaban ringkas versi 1" },
+    ];
+
+    const retryFirst = planChatTruncation(timeline, "a1", "retry");
+    assert.strictEqual(retryFirst.ok, true);
+    if (retryFirst.ok) {
+      assert.strictEqual(retryFirst.prompt, "Bikinkan jadwal belajar");
+      assert.deepStrictEqual(retryFirst.deleteIds, ["a1", "u2", "a2"]);
+      assert.deepStrictEqual(retryFirst.contextMessages, [
+        { id: "u1", role: "user", content: "Bikinkan jadwal belajar" },
+      ]);
+    }
+
+    const retryLast = planChatTruncation(timeline, "a2", "retry");
+    assert.strictEqual(retryLast.ok, true);
+    if (retryLast.ok) {
+      assert.strictEqual(retryLast.prompt, "Buat lebih ringkas");
+      assert.deepStrictEqual(retryLast.deleteIds, ["a2"]);
+      assert.strictEqual(retryLast.contextMessages.length, 3);
+    }
+  });
+
+  test("19. planChatTruncation menolak target tidak valid & wiring UI/API Edit & Retry lengkap", () => {
+    const timeline = [
+      { id: "a0", role: "assistant" as const, content: "Pesan yatim tanpa user" },
+      { id: "u1", role: "user" as const, content: "Halo" },
+      { id: "a1", role: "assistant" as const, content: "Hai!" },
+    ];
+
+    assert.deepStrictEqual(planChatTruncation(timeline, "missing-id", "edit", "X"), {
+      ok: false,
+      reason: "NOT_FOUND",
+    });
+    assert.deepStrictEqual(planChatTruncation(timeline, "a1", "edit", "X"), {
+      ok: false,
+      reason: "INVALID_ROLE",
+    });
+    assert.deepStrictEqual(planChatTruncation(timeline, "u1", "retry"), {
+      ok: false,
+      reason: "INVALID_ROLE",
+    });
+    assert.deepStrictEqual(planChatTruncation(timeline, "a0", "retry"), {
+      ok: false,
+      reason: "MISSING_PRECEDING_USER",
+    });
+
+    const componentPath = path.join(process.cwd(), "src/components/analytics/StudyCoachChat.tsx");
+    const routePath = path.join(process.cwd(), "src/app/api/study-coach/route.ts");
+    const componentSource = fs.readFileSync(componentPath, "utf8");
+    const routeSource = fs.readFileSync(routePath, "utf8");
+
+    assert.ok(componentSource.includes("generateClientUuid"));
+    assert.ok(componentSource.includes("handleStartEdit"));
+    assert.ok(componentSource.includes("handleSubmitEdit"));
+    assert.ok(componentSource.includes("handleRetryAnswer"));
+    assert.ok(componentSource.includes("Coba lagi"));
+    assert.ok(routeSource.includes("previewChatActionTarget"));
+    assert.ok(routeSource.includes("applyChatEditOrRetryInDb"));
+    assert.ok(routeSource.includes("validAssistantMsgId"));
   });
 });

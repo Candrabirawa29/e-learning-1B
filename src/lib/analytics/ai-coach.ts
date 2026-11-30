@@ -145,7 +145,7 @@ export async function getAiChatHistory(
         userId,
         mode: prismaMode,
       },
-      orderBy: { createdAt: "desc" },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       take: MAX_PERSISTED_CHAT_MESSAGES,
     });
 
@@ -167,8 +167,10 @@ export async function getAiChatHistory(
 
 /**
  * Menyimpan pesan chat AI (user / assistant) ke database.
+ * Mendukung optional `id` (UUID) agar sinkron langsung antara state UI dan database.
  */
 export async function saveAiChatMessage(params: {
+  id?: string;
   userId: string;
   role: "user" | "assistant";
   content: string;
@@ -179,6 +181,7 @@ export async function saveAiChatMessage(params: {
   try {
     await prisma.aiChatMessage.create({
       data: {
+        ...(params.id ? { id: params.id } : {}),
         userId: params.userId,
         role: params.role,
         content: clean,
@@ -191,6 +194,146 @@ export async function saveAiChatMessage(params: {
       console.error("[saveAiChatMessage]", err);
     }
   }
+}
+
+export interface ChatTimelineNode {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+}
+
+export type ChatTruncationPlan =
+  | {
+      ok: true;
+      targetIndex: number;
+      deleteIds: string[];
+      contextMessages: ChatTimelineNode[];
+      prompt: string;
+    }
+  | {
+      ok: false;
+      reason: "NOT_FOUND" | "INVALID_ROLE" | "MISSING_PRECEDING_USER";
+    };
+
+/**
+ * Fungsi murni untuk menghitung pemangkasan timeline chat pada aksi Edit atau Retry (ala ChatGPT).
+ */
+export function planChatTruncation(
+  orderedMessages: ChatTimelineNode[],
+  targetMessageId: string,
+  action: "edit" | "retry",
+  editedContent?: string
+): ChatTruncationPlan {
+  const idx = orderedMessages.findIndex((m) => m.id === targetMessageId);
+  if (idx === -1) {
+    return { ok: false, reason: "NOT_FOUND" };
+  }
+
+  const target = orderedMessages[idx];
+  if (action === "edit") {
+    if (target.role !== "user") {
+      return { ok: false, reason: "INVALID_ROLE" };
+    }
+    const nextPrompt = (editedContent ?? target.content).trim();
+    const prefix = orderedMessages.slice(0, idx);
+    return {
+      ok: true,
+      targetIndex: idx,
+      deleteIds: orderedMessages.slice(idx + 1).map((m) => m.id),
+      contextMessages: [...prefix, { ...target, content: nextPrompt }],
+      prompt: nextPrompt,
+    };
+  }
+
+  // action === "retry"
+  if (target.role !== "assistant") {
+    return { ok: false, reason: "INVALID_ROLE" };
+  }
+  const precedingUser = orderedMessages[idx - 1];
+  if (!precedingUser || precedingUser.role !== "user") {
+    return { ok: false, reason: "MISSING_PRECEDING_USER" };
+  }
+  return {
+    ok: true,
+    targetIndex: idx,
+    deleteIds: orderedMessages.slice(idx).map((m) => m.id),
+    contextMessages: orderedMessages.slice(0, idx),
+    prompt: precedingUser.content,
+  };
+}
+
+/**
+ * Validasi awal sebelum konsumsi kuota agar pesan tidak ditemukan tidak memakan kuota harian.
+ */
+export async function previewChatActionTarget(params: {
+  userId: string;
+  mode: AiPersonaModeType;
+  targetMessageId: string;
+  action: "edit" | "retry";
+  editedContent?: string;
+}): Promise<ChatTruncationPlan> {
+  const prismaMode = params.mode === "PARTNER" ? AiPersonaMode.PARTNER : AiPersonaMode.COACH;
+  const rows = await prisma.aiChatMessage.findMany({
+    where: { userId: params.userId, mode: prismaMode },
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    select: { id: true, role: true, content: true },
+  });
+
+  const nodes: ChatTimelineNode[] = rows.map((r) => ({
+    id: r.id,
+    role: r.role === "assistant" ? "assistant" : "user",
+    content: r.content,
+  }));
+
+  return planChatTruncation(nodes, params.targetMessageId, params.action, params.editedContent);
+}
+
+/**
+ * Menerapkan pemangkasan & pembaruan pesan secara atomik di database untuk aksi Edit / Retry.
+ */
+export async function applyChatEditOrRetryInDb(params: {
+  userId: string;
+  mode: AiPersonaModeType;
+  targetMessageId: string;
+  action: "edit" | "retry";
+  editedContent?: string;
+}): Promise<ChatTruncationPlan> {
+  const prismaMode = params.mode === "PARTNER" ? AiPersonaMode.PARTNER : AiPersonaMode.COACH;
+
+  return prisma.$transaction(async (tx) => {
+    const rows = await tx.aiChatMessage.findMany({
+      where: { userId: params.userId, mode: prismaMode },
+      orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      select: { id: true, role: true, content: true },
+    });
+
+    const nodes: ChatTimelineNode[] = rows.map((r) => ({
+      id: r.id,
+      role: r.role === "assistant" ? "assistant" : "user",
+      content: r.content,
+    }));
+
+    const plan = planChatTruncation(nodes, params.targetMessageId, params.action, params.editedContent);
+    if (!plan.ok) return plan;
+
+    if (plan.deleteIds.length > 0) {
+      await tx.aiChatMessage.deleteMany({
+        where: {
+          userId: params.userId,
+          id: { in: plan.deleteIds },
+        },
+      });
+    }
+
+    if (params.action === "edit") {
+      await tx.aiChatMessage.update({
+        where: { id: params.targetMessageId },
+        data: { content: plan.prompt },
+      });
+    }
+
+    return plan;
+  });
 }
 
 /**

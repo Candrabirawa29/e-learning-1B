@@ -2,6 +2,7 @@ import { NextRequest, NextResponse, after } from "next/server";
 import { getCurrentSession, assertCanMutate } from "@/lib/auth/session";
 import { prisma } from "@/lib/prisma";
 import { AiPersonaMode, Prisma } from "@prisma/client";
+import { z } from "zod";
 import {
   checkAndConsumeAiQuota,
   getAiQuotaStatus,
@@ -9,6 +10,8 @@ import {
   saveAiChatMessage,
   clearAiChatHistory,
   buildUserStudyContext,
+  previewChatActionTarget,
+  applyChatEditOrRetryInDb,
 } from "@/lib/analytics/ai-coach";
 import {
   AiPersonaModeType,
@@ -177,23 +180,101 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // 3. Parse Payload Request sebelum konsumsi kuota
-    const body = await req.json().catch(() => ({}));
-    const { messages, includeNotes = false, mode: requestedMode } = body;
+    // 3. Parse & Validasi Payload Request sebelum konsumsi kuota
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const {
+      messages,
+      includeNotes = false,
+      mode: requestedMode,
+      action: rawAction,
+      targetMessageId: rawTargetMessageId,
+      userMessageId: rawUserMessageId,
+      assistantMessageId: rawAssistantMessageId,
+    } = body;
 
-    if (!Array.isArray(messages) || messages.length === 0) {
-      return NextResponse.json({ error: "Pesan tidak boleh kosong." }, { status: 400 });
+    const actionParse =
+      rawAction === undefined
+        ? { success: true as const, data: "send" as const }
+        : z.enum(["send", "edit", "retry"]).safeParse(rawAction);
+    if (!actionParse.success) {
+      return NextResponse.json({ error: "Aksi percakapan tidak valid." }, { status: 400 });
     }
+    const action = actionParse.data;
 
-    const lastMessage = messages[messages.length - 1];
-    const userPrompt = String(lastMessage?.content || "").trim();
-    if (!userPrompt) {
-      return NextResponse.json({ error: "Pesan terakhir tidak boleh kosong." }, { status: 400 });
-    }
+    const uuidSchema = z.string().uuid();
+    const userMsgIdParse = uuidSchema.safeParse(rawUserMessageId);
+    const assistantMsgIdParse = uuidSchema.safeParse(rawAssistantMessageId);
+    const validUserMsgId = userMsgIdParse.success ? userMsgIdParse.data : undefined;
+    const validAssistantMsgId = assistantMsgIdParse.success ? assistantMsgIdParse.data : undefined;
 
     const activeMode: AiPersonaModeType =
       parseRequestedMode(requestedMode) ??
       (preference.aiMode === AiPersonaMode.PARTNER ? "PARTNER" : "COACH");
+
+    let userPrompt = "";
+    let validTargetMsgId: string | undefined;
+    let sourceMessages: Array<{ role?: string; content?: unknown }> = Array.isArray(messages)
+      ? (messages as Array<{ role?: string; content?: unknown }>)
+      : [];
+
+    if (action === "send") {
+      if (sourceMessages.length === 0) {
+        return NextResponse.json({ error: "Pesan tidak boleh kosong." }, { status: 400 });
+      }
+      const lastMessage = sourceMessages[sourceMessages.length - 1];
+      userPrompt = String(lastMessage?.content || "").trim().slice(0, 2000);
+      if (!userPrompt) {
+        return NextResponse.json({ error: "Pesan terakhir tidak boleh kosong." }, { status: 400 });
+      }
+    } else {
+      try {
+        assertCanMutate(session);
+      } catch (err: unknown) {
+        return NextResponse.json(
+          { error: err instanceof Error ? err.message : "Aksi ditolak." },
+          { status: 403 }
+        );
+      }
+
+      const targetParse = uuidSchema.safeParse(rawTargetMessageId);
+      if (!targetParse.success) {
+        return NextResponse.json(
+          { error: "ID pesan target tidak valid untuk aksi edit/coba lagi." },
+          { status: 400 }
+        );
+      }
+      validTargetMsgId = targetParse.data;
+
+      let editedContent: string | undefined;
+      if (action === "edit") {
+        if (sourceMessages.length === 0) {
+          return NextResponse.json({ error: "Pesan yang diedit tidak boleh kosong." }, { status: 400 });
+        }
+        const lastMessage = sourceMessages[sourceMessages.length - 1];
+        editedContent = String(lastMessage?.content || "").trim().slice(0, 2000);
+        if (!editedContent) {
+          return NextResponse.json({ error: "Pesan yang diedit tidak boleh kosong." }, { status: 400 });
+        }
+      }
+
+      const preview = await previewChatActionTarget({
+        userId,
+        mode: activeMode,
+        targetMessageId: validTargetMsgId,
+        action,
+        editedContent,
+      });
+      if (!preview.ok) {
+        return NextResponse.json(
+          { error: "Pesan target tidak ditemukan atau tidak valid di riwayat tersimpan." },
+          { status: 404 }
+        );
+      }
+
+      userPrompt = preview.prompt;
+      sourceMessages = preview.contextMessages;
+    }
+
     const isGreetingOnly = isCasualGreeting(userPrompt);
     const systemInstruction = buildAiSystemInstruction(
       activeMode,
@@ -227,6 +308,12 @@ export async function POST(req: NextRequest) {
 
     // 5. Periksa Ketersediaan Minimal 1 API Key Provider (Gemini / Groq / OpenRouter)
     if (getConfiguredProviders().length === 0) {
+      if (action !== "send") {
+        return NextResponse.json(
+          { error: "Fitur AI sedang offline karena belum ada API key AI yang terpasang di server." },
+          { status: 503, headers: quotaHeaders }
+        );
+      }
       return new Response(
         "Fitur AI Study Analyst sedang offline karena belum ada API key AI yang terpasang di server (`GEMINI_API_KEY`, `GROQ_API_KEY`, atau `OPENROUTER_API_KEY`). Statistik dan grafik analitik Anda tetap berjalan normal.",
         {
@@ -236,12 +323,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Simpan pesan user ke DB (setelah lolos validasi & kuota)
-    if (canPersistHistory) {
+    // Simpan pesan user baru hanya pada aksi send (edit/retry menunda mutasi DB hingga AI merespons agar aman rollback)
+    if (action === "send" && canPersistHistory) {
       await saveAiChatMessage({
+        id: validUserMsgId,
         userId,
         role: "user",
-        content: userPrompt.slice(0, 2000),
+        content: userPrompt,
         mode: activeMode,
       });
     }
@@ -255,7 +343,7 @@ export async function POST(req: NextRequest) {
       )}\n\nCATATAN PENTING: Data di atas hanya referensi latar belakang. JANGAN memaparkan angka statistik, streak, atau daftar mata kuliah apabila pengguna belum menanyakan progres/data/tugasnya. Jawab sesuai kebutuhan pengguna.`;
     }
 
-    const normalizedMessages: NormalizedChatMessage[] = messages
+    const normalizedMessages: NormalizedChatMessage[] = sourceMessages
       .slice(-8)
       .map((m: { role?: string; content?: unknown }) => ({
         role: m.role === "assistant" || m.role === "model" ? ("assistant" as const) : ("user" as const),
@@ -279,6 +367,12 @@ export async function POST(req: NextRequest) {
       });
     } catch (genErr: unknown) {
       const errMsg = genErr instanceof Error ? genErr.message : "Gagal menghubungi penyedia AI.";
+      if (action !== "send") {
+        return NextResponse.json(
+          { error: `Penyedia AI sedang sibuk (${errMsg}). Riwayat lama Anda tetap aman.` },
+          { status: 502, headers: quotaHeaders }
+        );
+      }
       return new Response(
         `Maaf, seluruh penyedia AI sedang sibuk atau mengalami kendala jaringan (${errMsg}). Silakan coba beberapa saat lagi.`,
         {
@@ -288,14 +382,32 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    // Terapkan pemangkasan/pembaruan DB untuk edit/retry setelah koneksi ke AI siap agar bebas risiko kehilangan riwayat saat gagal
+    if ((action === "edit" || action === "retry") && canPersistHistory && validTargetMsgId) {
+      const applied = await applyChatEditOrRetryInDb({
+        userId,
+        mode: activeMode,
+        targetMessageId: validTargetMsgId,
+        action,
+        editedContent: action === "edit" ? userPrompt : undefined,
+      });
+      if (!applied.ok) {
+        return NextResponse.json(
+          { error: "Riwayat percakapan berubah sebelum aksi dapat diterapkan. Silakan muat ulang." },
+          { status: 409, headers: quotaHeaders }
+        );
+      }
+    }
+
     const willUpdateMemory =
       canPersistHistory &&
       (preference.aiMemoryEnabled ?? true) &&
-      shouldTriggerAutoMemoryUpdate(userPrompt, messages.length);
+      shouldTriggerAutoMemoryUpdate(userPrompt, sourceMessages.length);
 
     if (result.kind === "text") {
       if (canPersistHistory && result.text.trim()) {
         await saveAiChatMessage({
+          id: validAssistantMsgId,
           userId,
           role: "assistant",
           content: result.text,
@@ -351,6 +463,7 @@ export async function POST(req: NextRequest) {
           }
           if (canPersistHistory && fullReply.trim()) {
             await saveAiChatMessage({
+              id: validAssistantMsgId,
               userId,
               role: "assistant",
               content: fullReply,
@@ -362,6 +475,7 @@ export async function POST(req: NextRequest) {
           controller.enqueue(encoder.encode("\n[Terputus saat membaca respons streaming model]"));
           if (canPersistHistory && fullReply.trim()) {
             await saveAiChatMessage({
+              id: validAssistantMsgId,
               userId,
               role: "assistant",
               content: fullReply,

@@ -19,6 +19,10 @@ import {
   SlidersHorizontal,
   Infinity as InfinityIcon,
   Brain,
+  Pencil,
+  RefreshCw,
+  Check,
+  X,
 } from "lucide-react";
 import { updateStudyPreferencesAction } from "@/actions/focus";
 import { StudyPreferenceDto } from "@/types/focus";
@@ -57,6 +61,17 @@ const SAMPLE_PROMPTS_PARTNER = [
   "Matkul apa yang paling sering aku kerjain belakangan ini?",
   "Cek tugas kuliah yang deadline-nya paling dekat dong",
 ];
+
+function generateClientUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
 
 function formatMessageTime(isoDate?: string): string {
   const date = isoDate ? new Date(isoDate) : new Date();
@@ -98,6 +113,8 @@ export function StudyCoachChat({
   const [isConsentUpdating, setIsConsentUpdating] = React.useState(false);
   const [isPartnerConfigOpen, setIsPartnerConfigOpen] = React.useState(false);
   const [isMemoryOpen, setIsMemoryOpen] = React.useState(false);
+  const [editingMessageId, setEditingMessageId] = React.useState<string | null>(null);
+  const [editingText, setEditingText] = React.useState("");
   const [memoryEnabled, setMemoryEnabled] = React.useState<boolean>(
     preferences.aiMemoryEnabled ?? true
   );
@@ -107,7 +124,6 @@ export function StudyCoachChat({
 
   const messagesContainerRef = React.useRef<HTMLDivElement>(null);
   const isAtBottomRef = React.useRef<boolean>(true);
-  const msgCounterRef = React.useRef<number>(0);
 
   const scrollMessagesContainerToBottom = React.useCallback((behavior: ScrollBehavior = "auto") => {
     const container = messagesContainerRef.current;
@@ -207,6 +223,8 @@ export function StudyCoachChat({
 
   const handleSwitchMode = async (mode: AiPersonaModeType) => {
     if (mode === activeMode || isLoading) return;
+    setEditingMessageId(null);
+    setEditingText("");
     isAtBottomRef.current = true;
     setActiveMode(mode);
     try {
@@ -216,34 +234,24 @@ export function StudyCoachChat({
     }
   };
 
-  const handleSendMessage = React.useCallback(
-    async (textToSend?: string) => {
-      const text = (textToSend || input).trim();
-      if (!text || isLoading) return;
-      isAtBottomRef.current = true;
-
-      const sendMode = activeMode;
-      msgCounterRef.current += 1;
-      const userMsgId = `user-${Date.now()}-${msgCounterRef.current}`;
+  const runAiTurn = React.useCallback(
+    async (params: {
+      sendMode: AiPersonaModeType;
+      action: "send" | "edit" | "retry";
+      nextHistoryBeforeBot: ChatMessage[];
+      targetMessageId?: string;
+      userMessageId?: string;
+    }) => {
+      const { sendMode, action, nextHistoryBeforeBot, targetMessageId, userMessageId } = params;
+      const previousHistory = histories[sendMode];
+      const botMsgId = generateClientUuid();
       const nowTime = formatMessageTime();
-      const userMsg: ChatMessage = {
-        id: userMsgId,
-        role: "user",
-        content: text,
-        timestamp: nowTime,
-      };
 
-      const existingMessages = histories[sendMode];
-      const payloadMessages = [...existingMessages, userMsg];
-
-      msgCounterRef.current += 1;
-      const botMsgId = `assistant-${Date.now()}-${msgCounterRef.current}`;
-
+      isAtBottomRef.current = true;
       setHistories((prev) => ({
         ...prev,
         [sendMode]: [
-          ...prev[sendMode],
-          userMsg,
+          ...nextHistoryBeforeBot,
           {
             id: botMsgId,
             role: "assistant",
@@ -252,7 +260,6 @@ export function StudyCoachChat({
           },
         ],
       }));
-      setInput("");
       setIsLoading(true);
 
       const updateAssistantMessage = (content: string) => {
@@ -269,7 +276,11 @@ export function StudyCoachChat({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            messages: payloadMessages.map((m) => ({
+            action,
+            targetMessageId,
+            userMessageId,
+            assistantMessageId: botMsgId,
+            messages: nextHistoryBeforeBot.map((m) => ({
               role: m.role === "user" ? "user" : "assistant",
               content: m.content,
             })),
@@ -278,7 +289,6 @@ export function StudyCoachChat({
           }),
         });
 
-        // Perbarui tampilan kuota dari response header jika tersedia
         const headerUnlimited = response.headers.get("X-Ai-Quota-Unlimited");
         const headerRemaining = response.headers.get("X-Ai-Quota-Remaining");
         const headerUsed = response.headers.get("X-Ai-Quota-Used");
@@ -301,6 +311,10 @@ export function StudyCoachChat({
           if (response.status === 429) {
             toast.error("Batas 20 pesan per hari telah tercapai.");
             setQuota((prev) => ({ ...prev, remaining: 0 }));
+            if (action !== "send") {
+              setHistories((prev) => ({ ...prev, [sendMode]: previousHistory }));
+              return;
+            }
             updateAssistantMessage(
               "Batas kuota 20 pesan harian untuk AI Study Analyst telah tercapai. Kuota Anda akan direset otomatis besok (WIB)."
             );
@@ -309,6 +323,10 @@ export function StudyCoachChat({
 
           if (errorData.consentRequired) {
             toast.error("Persetujuan AI diperlukan.");
+            if (action !== "send") {
+              setHistories((prev) => ({ ...prev, [sendMode]: previousHistory }));
+              return;
+            }
             updateAssistantMessage("Silakan aktifkan persetujuan AI pada menu **Target & AI**.");
             return;
           }
@@ -331,14 +349,118 @@ export function StudyCoachChat({
         }
       } catch (err: unknown) {
         const errMsg = err instanceof Error ? err.message : "Gagal memproses obrolan.";
-        updateAssistantMessage(
-          `Maaf, terjadi kendala teknis saat menghubungkan ke AI: ${errMsg}`
-        );
+        if (action !== "send") {
+          setHistories((prev) => ({ ...prev, [sendMode]: previousHistory }));
+          toast.error(errMsg);
+        } else {
+          updateAssistantMessage(
+            `Maaf, terjadi kendala teknis saat menghubungkan ke AI: ${errMsg}`
+          );
+        }
       } finally {
         setIsLoading(false);
       }
     },
-    [input, isLoading, activeMode, histories, includeNotes]
+    [histories, includeNotes]
+  );
+
+  const handleSendMessage = React.useCallback(
+    async (textToSend?: string) => {
+      const text = (textToSend || input).trim();
+      if (!text || isLoading) return;
+
+      const sendMode = activeMode;
+      const userMsgId = generateClientUuid();
+      const userMsg: ChatMessage = {
+        id: userMsgId,
+        role: "user",
+        content: text,
+        timestamp: formatMessageTime(),
+      };
+
+      const existingMessages = histories[sendMode];
+      setInput("");
+      setEditingMessageId(null);
+      setEditingText("");
+
+      await runAiTurn({
+        sendMode,
+        action: "send",
+        nextHistoryBeforeBot: [...existingMessages, userMsg],
+        userMessageId: userMsgId,
+      });
+    },
+    [input, isLoading, activeMode, histories, runAiTurn]
+  );
+
+  const handleStartEdit = (msg: ChatMessage) => {
+    if (isLoading || msg.role !== "user") return;
+    setEditingMessageId(msg.id);
+    setEditingText(msg.content);
+  };
+
+  const handleCancelEdit = () => {
+    setEditingMessageId(null);
+    setEditingText("");
+  };
+
+  const handleSubmitEdit = React.useCallback(async () => {
+    if (!editingMessageId || isLoading) return;
+    const cleaned = editingText.trim();
+    if (!cleaned) {
+      toast.error("Pesan yang diedit tidak boleh kosong.");
+      return;
+    }
+
+    const sendMode = activeMode;
+    const list = histories[sendMode];
+    const idx = list.findIndex((m) => m.id === editingMessageId);
+    if (idx === -1) {
+      setEditingMessageId(null);
+      return;
+    }
+
+    const targetId = editingMessageId;
+    const editedUserMsg: ChatMessage = {
+      ...list[idx],
+      content: cleaned,
+      timestamp: formatMessageTime(),
+    };
+    const nextHistoryBeforeBot = [...list.slice(0, idx), editedUserMsg];
+
+    setEditingMessageId(null);
+    setEditingText("");
+
+    await runAiTurn({
+      sendMode,
+      action: "edit",
+      targetMessageId: targetId,
+      nextHistoryBeforeBot,
+    });
+  }, [editingMessageId, editingText, isLoading, activeMode, histories, runAiTurn]);
+
+  const handleRetryAnswer = React.useCallback(
+    async (assistantMsgId: string) => {
+      if (isLoading) return;
+      const sendMode = activeMode;
+      const list = histories[sendMode];
+      const idx = list.findIndex((m) => m.id === assistantMsgId);
+      if (idx <= 0 || list[idx]?.role !== "assistant" || list[idx - 1]?.role !== "user") {
+        toast.error("Pesan sebelumnya tidak ditemukan untuk diulang.");
+        return;
+      }
+
+      setEditingMessageId(null);
+      setEditingText("");
+
+      await runAiTurn({
+        sendMode,
+        action: "retry",
+        targetMessageId: assistantMsgId,
+        nextHistoryBeforeBot: list.slice(0, idx),
+      });
+    },
+    [isLoading, activeMode, histories, runAiTurn]
   );
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -363,6 +485,8 @@ export function StudyCoachChat({
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "Gagal menghapus riwayat percakapan.");
       }
+      setEditingMessageId(null);
+      setEditingText("");
       setHistories((prev) => ({
         ...prev,
         [activeMode]: [],
@@ -514,7 +638,7 @@ export function StudyCoachChat({
               )}
             </Button>
 
-            {/* Tombol kustomisasi sifat hanya untuk Mode Pacar (tanpa menduplikasi Target & AI) */}
+            {/* Tombol kustomisasi sifat hanya untuk Mode Pacar */}
             {isPartnerMode && (
               <Button
                 type="button"
@@ -593,63 +717,156 @@ export function StudyCoachChat({
               </div>
             </div>
           ) : (
-            currentMessages.map((m) => (
-              <div
-                key={m.id}
-                className={`flex gap-3 ${m.role === "user" ? "justify-end" : "justify-start"}`}
-              >
-                {m.role === "assistant" && (
-                  <div
-                    className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
-                      isPartnerMode ? "bg-rose-500/10 text-rose-500" : "bg-primary/10 text-primary"
-                    }`}
-                  >
-                    {isPartnerMode ? (
-                      <Heart className="h-3.5 w-3.5 fill-rose-500/20" />
-                    ) : (
-                      <Bot className="h-4 w-4" />
-                    )}
-                  </div>
-                )}
+            currentMessages.map((m, index) => {
+              const isEditingThis = m.role === "user" && editingMessageId === m.id;
+              const canRetry =
+                m.role === "assistant" &&
+                Boolean(m.content) &&
+                index > 0 &&
+                currentMessages[index - 1]?.role === "user";
+
+              return (
                 <div
-                  className={`max-w-[85%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
-                    m.role === "user"
-                      ? "bg-primary text-primary-foreground rounded-br-xs whitespace-pre-wrap break-words"
-                      : "bg-muted/50 border rounded-bl-xs text-foreground"
-                  }`}
+                  key={m.id}
+                  className={`group flex gap-3 ${m.role === "user" ? "justify-end" : "justify-start"}`}
                 >
-                  {m.content ? (
-                    m.role === "assistant" ? (
-                      <SafeMarkdown
-                        content={m.content}
-                        className="text-xs text-foreground space-y-1.5"
-                      />
-                    ) : (
-                      m.content
-                    )
-                  ) : (
-                    <span className="flex items-center gap-1.5 text-muted-foreground animate-pulse">
-                      <Sparkles className="h-3 w-3 animate-spin" />
-                      {isPartnerMode
-                        ? `${partnerConfig.partnerName} lagi baca data belajarmu...`
-                        : "Sedang menganalisis data riwayat belajar..."}
-                    </span>
+                  {m.role === "assistant" && (
+                    <div
+                      className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 mt-0.5 ${
+                        isPartnerMode ? "bg-rose-500/10 text-rose-500" : "bg-primary/10 text-primary"
+                      }`}
+                    >
+                      {isPartnerMode ? (
+                        <Heart className="h-3.5 w-3.5 fill-rose-500/20" />
+                      ) : (
+                        <Bot className="h-4 w-4" />
+                      )}
+                    </div>
                   )}
-                  <div
-                    className={`text-[9px] mt-1 text-right ${
-                      m.role === "user" ? "text-primary-foreground/70" : "text-muted-foreground"
-                    }`}
-                  >
-                    {m.timestamp}
-                  </div>
+
+                  {isEditingThis ? (
+                    <div className="w-full max-w-[85%] sm:max-w-[78%] rounded-2xl border bg-background p-3 space-y-2 shadow-xs">
+                      <Textarea
+                        value={editingText}
+                        onChange={(e) => setEditingText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && !e.shiftKey) {
+                            e.preventDefault();
+                            handleSubmitEdit();
+                          } else if (e.key === "Escape") {
+                            handleCancelEdit();
+                          }
+                        }}
+                        rows={2}
+                        className="text-xs min-h-[56px] max-h-36 resize-y"
+                        autoFocus
+                      />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[10px] text-muted-foreground">
+                          Pesan setelah titik ini akan dibuat ulang
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            onClick={handleCancelEdit}
+                            className="h-7 px-2.5 text-[11px] gap-1"
+                          >
+                            <X className="h-3 w-3" />
+                            Batal
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={!editingText.trim() || isLoading}
+                            onClick={handleSubmitEdit}
+                            className="h-7 px-2.5 text-[11px] gap-1"
+                          >
+                            <Check className="h-3 w-3" />
+                            Simpan & Kirim
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  ) : (
+                    <div
+                      className={`max-w-[85%] sm:max-w-[78%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed ${
+                        m.role === "user"
+                          ? "bg-primary text-primary-foreground rounded-br-xs whitespace-pre-wrap break-words"
+                          : "bg-muted/50 border rounded-bl-xs text-foreground"
+                      }`}
+                    >
+                      {m.content ? (
+                        m.role === "assistant" ? (
+                          <SafeMarkdown
+                            content={m.content}
+                            className="text-xs text-foreground space-y-1.5"
+                          />
+                        ) : (
+                          m.content
+                        )
+                      ) : (
+                        <span className="flex items-center gap-1.5 text-muted-foreground animate-pulse">
+                          <Sparkles className="h-3 w-3 animate-spin" />
+                          {isPartnerMode
+                            ? `${partnerConfig.partnerName} lagi baca data belajarmu...`
+                            : "Sedang menganalisis data riwayat belajar..."}
+                        </span>
+                      )}
+
+                      <div
+                        className={`mt-1.5 flex items-center gap-2 ${
+                          m.role === "user"
+                            ? "justify-end text-primary-foreground/75"
+                            : "justify-between text-muted-foreground"
+                        }`}
+                      >
+                        {m.role === "user" ? (
+                          <>
+                            <button
+                              type="button"
+                              disabled={isLoading}
+                              onClick={() => handleStartEdit(m)}
+                              className="inline-flex items-center gap-1 text-[10px] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus-visible:opacity-100 hover:underline disabled:opacity-40 cursor-pointer transition-opacity"
+                              title="Edit pesan dan buat ulang jawaban"
+                            >
+                              <Pencil className="h-2.5 w-2.5" />
+                              Edit
+                            </button>
+                            <span className="text-[9px]">{m.timestamp}</span>
+                          </>
+                        ) : (
+                          <>
+                            {canRetry ? (
+                              <button
+                                type="button"
+                                disabled={isLoading}
+                                onClick={() => handleRetryAnswer(m.id)}
+                                className="inline-flex items-center gap-1 text-[10px] text-muted-foreground hover:text-foreground disabled:opacity-40 cursor-pointer transition-colors"
+                                title="Minta AI menjawab ulang (Retry)"
+                              >
+                                <RefreshCw className="h-3 w-3" />
+                                Coba lagi
+                              </button>
+                            ) : (
+                              <span />
+                            )}
+                            <span className="text-[9px]">{m.timestamp}</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {m.role === "user" && (
+                    <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center shrink-0 mt-0.5 text-primary-foreground">
+                      <User className="h-4 w-4" />
+                    </div>
+                  )}
                 </div>
-                {m.role === "user" && (
-                  <div className="w-7 h-7 rounded-full bg-primary flex items-center justify-center shrink-0 mt-0.5 text-primary-foreground">
-                    <User className="h-4 w-4" />
-                  </div>
-                )}
-              </div>
-            ))
+              );
+            })
           )}
         </CardContent>
 
