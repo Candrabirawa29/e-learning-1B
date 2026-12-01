@@ -359,4 +359,16 @@ describe("AI Study Analyst: Markdown/LaTeX, Mode Coach & Pacar, Unlimited Admin,
     assert.ok(routeSource.includes("applyChatEditOrRetryInDb"));
     assert.ok(routeSource.includes("validAssistantMsgId"));
   });
+
+  test("20. SafeMarkdown menjaga tautan internal (/home/...) di tab yang sama tanpa target _blank, sedangkan link eksternal tetap _blank", () => {
+    const md =
+      "Coba [Ruang Napas](/home/breathing) atau [Ruang Fokus](/home/focus), atau baca [Docs](https://example.com).";
+    const html = renderToStaticMarkup(React.createElement(SafeMarkdown, { content: md }));
+
+    assert.ok(html.includes('href="/home/breathing"'));
+    assert.ok(html.includes('href="/home/focus"'));
+    assert.ok(!html.includes('href="/home/breathing" target="_blank"'));
+    assert.ok(!html.includes('href="/home/focus" target="_blank"'));
+    assert.ok(html.includes('href="https://example.com" target="_blank"'));
+  });
 });

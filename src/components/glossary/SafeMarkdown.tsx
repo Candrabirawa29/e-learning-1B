@@ -1,6 +1,7 @@
 "use client";
 
 import React from "react";
+import Link from "next/link";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -46,18 +47,32 @@ export function SafeMarkdown({ content, className }: SafeMarkdownProps) {
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore" }]]}
         components={{
-          // Tautan wajib target _blank & rel="noopener noreferrer"
-          a: ({ href, children, ...props }) => (
-            <a
-              href={href}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="text-primary underline underline-offset-4 hover:opacity-80 font-medium transition-opacity"
-              {...props}
-            >
-              {children}
-            </a>
-          ),
+          // Tautan internal aplikasi tetap di tab yang sama (<Link>); tautan eksternal pakai target _blank
+          a: ({ href, children, ...props }) => {
+            const isInternalPath =
+              typeof href === "string" && href.startsWith("/") && !href.startsWith("//");
+            if (isInternalPath) {
+              return (
+                <Link
+                  href={href}
+                  className="text-primary underline underline-offset-4 hover:opacity-80 font-medium transition-opacity"
+                >
+                  {children}
+                </Link>
+              );
+            }
+            return (
+              <a
+                href={href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-primary underline underline-offset-4 hover:opacity-80 font-medium transition-opacity"
+                {...props}
+              >
+                {children}
+              </a>
+            );
+          },
           h1: ({ children, ...props }) => (
             <h1 className="text-base font-bold text-foreground mt-3 mb-1.5" {...props}>
               {children}
