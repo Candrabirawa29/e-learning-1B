@@ -28,6 +28,7 @@ import {
 import { getOrCreateStudyPreference } from "@/actions/focus";
 import { getAiQuotaStatus, getAiChatHistory } from "@/lib/analytics/ai-coach";
 import { hasUnlimitedAiQuota } from "@/lib/analytics/ai-persona";
+import { getRoutineAiSummary } from "@/lib/routines/routine-queries";
 import { StudyAnalyticsDashboardData, TrendChartPoint } from "@/types/analytics";
 
 export async function getStudyAnalyticsDashboard(
@@ -84,6 +85,7 @@ export async function getStudyAnalyticsDashboard(
     coachChatHistory,
     partnerChatHistory,
     breathingSummary,
+    routineSummary,
   ] = await Promise.all([
     getDailyStudyAggregation(userId, currentStartKey, currentEndKey),
     getDailyStudyAggregation(userId, prevStartKey, prevEndKey),
@@ -99,6 +101,7 @@ export async function getStudyAnalyticsDashboard(
     getAiChatHistory(userId, "COACH"),
     getAiChatHistory(userId, "PARTNER"),
     getBreathingAnalyticsSummary(userId, currentStartKey, currentEndKey),
+    getRoutineAiSummary(userId),
   ]);
 
   // 3. Query data Heatmap (53 minggu ke belakang dari hari ini untuk streak & GitHub heatmap)
@@ -313,5 +316,6 @@ export async function getStudyAnalyticsDashboard(
       partner: partnerChatHistory,
     },
     breathingSummary,
+    routineSummary,
   };
 }

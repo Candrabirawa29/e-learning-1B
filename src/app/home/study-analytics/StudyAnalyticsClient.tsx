@@ -25,6 +25,7 @@ import {
   Clock,
   Lock,
   Wind,
+  Layers,
 } from "lucide-react";
 
 interface StudyAnalyticsClientProps {
@@ -332,6 +333,39 @@ export function StudyAnalyticsClient({ initialData }: StudyAnalyticsClientProps)
               </CardContent>
             </Card>
           )}
+
+          {/* Kartu Ringkasan Life Systems (Rutinitas Harian) */}
+          <Card className="border shadow-xs bg-primary/4 border-primary/20">
+            <CardContent className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+              <div className="flex items-start gap-2.5">
+                <div className="p-2 rounded-lg bg-primary/12 text-primary shrink-0">
+                  <Layers className="h-4 w-4" />
+                </div>
+                <div className="space-y-0.5">
+                  <div className="font-semibold text-foreground text-sm flex flex-wrap items-center gap-2">
+                    <span>Life Systems (Rutinitas Harian)</span>
+                    {data.routineSummary?.recoveryMode && (
+                      <Badge variant="outline" className="text-[10px]">
+                        Recovery Mode
+                      </Badge>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {data.routineSummary
+                      ? `Aktif: ${data.routineSummary.activeRoutineTitle} · Hari ini ${data.routineSummary.todayCompletedCount}/${data.routineSummary.todayTotalCount} selesai · Konsistensi 7h: ${data.routineSummary.last7DaysCompletionPercent}%`
+                      : "Belum ada template rutinitas diadopsi. Eksplorasi template seperti Perfect Man Routine atau Academic Weapon."}
+                  </p>
+                </div>
+              </div>
+
+              <Link href="/home/routines" className="shrink-0">
+                <Button variant="outline" size="sm" className="h-8 text-xs gap-1.5 cursor-pointer">
+                  <Layers className="h-3.5 w-3.5 text-primary" />
+                  Buka Life Systems
+                </Button>
+              </Link>
+            </CardContent>
+          </Card>
 
           {/* Area Chart: Tren Fokus Harian */}
           <StudyTrendAreaChart data={areaChartData} periodLabel={periodLabel} />

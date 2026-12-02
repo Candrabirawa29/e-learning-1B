@@ -71,4 +71,11 @@ export interface StudyAnalyticsDashboardData {
     partner: AiChatMessageDto[];
   };
   breathingSummary?: BreathingSummaryDto;
+  routineSummary?: {
+    activeRoutineTitle: string;
+    recoveryMode: boolean;
+    todayCompletedCount: number;
+    todayTotalCount: number;
+    last7DaysCompletionPercent: number;
+  } | null;
 }

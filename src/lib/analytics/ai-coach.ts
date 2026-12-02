@@ -13,6 +13,7 @@ import {
   calculateStudyTrend,
 } from "@/lib/analytics/study-metrics";
 import { AiPersonaModeType } from "@/lib/analytics/ai-persona";
+import { getRoutineAiSummary } from "@/lib/routines/routine-queries";
 import { AiChatMessageDto, AiQuotaStatusDto } from "@/types/analytics";
 import { AiPersonaMode } from "@prisma/client";
 import { z } from "zod";
@@ -438,13 +439,12 @@ export async function buildUserStudyContext(
     }));
   }
 
-  // 7b. Ringkasan sesi relaksasi Box Breathing 14 hari terakhir
+  // 7b. Ringkasan sesi relaksasi Box Breathing 14 hari terakhir & Life Systems
   const fourteenDaysAgoKey = offsetDateKey(todayKey, -13);
-  const breathingSummary = await getBreathingAnalyticsSummary(
-    userId,
-    fourteenDaysAgoKey,
-    todayKey
-  );
+  const [breathingSummary, routineSummary] = await Promise.all([
+    getBreathingAnalyticsSummary(userId, fourteenDaysAgoKey, todayKey),
+    getRoutineAiSummary(userId),
+  ]);
 
   return {
     zone: "Asia/Jakarta (WIB)",
@@ -479,6 +479,7 @@ export async function buildUserStudyContext(
       moodImprovedSessions: breathingSummary.moodImprovedCount,
       lastMoodAfter: breathingSummary.lastMoodAfter,
     },
+    lifeSystemRoutine: routineSummary,
     notes: sessionNotes,
   };
 }

@@ -136,6 +136,9 @@ model Profile {
   aiChatMessages       AiChatMessage[]   @relation("UserAiChatMessages")
   glossaryTerms        GlossaryTerm[]    @relation("UserGlossaryTerms")
   breathingSessions    BreathingSession[] @relation("UserBreathingSessions")
+  authoredTemplates    RoutineTemplate[] @relation("UserAuthoredTemplates")
+  userRoutines         UserRoutine[]     @relation("UserRoutines")
+  routineDailyLogs     RoutineDailyLog[] @relation("UserRoutineDailyLogs")
 
   @@map("profiles")
 }
@@ -532,4 +535,111 @@ model BreathingSession {
 
   @@index([userId, completedAt])
   @@map("breathing_sessions")
+}
+
+model RoutineTemplate {
+  id           String   @id @default(uuid())
+  authorId     String
+  forkedFromId String?
+  slug         String?  @unique
+  title        String
+  subtitle     String?
+  description  String   @db.Text
+  category     String   @default("SELF_DEVELOPMENT")
+  difficulty   String   @default("INTERMEDIATE")
+  durationDays Int      @default(30)
+  version      Int      @default(1)
+  isPublished  Boolean  @default(true)
+  tags         String[] @default([])
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  author          Profile               @relation("UserAuthoredTemplates", fields: [authorId], references: [id], onDelete: Cascade)
+  forkedFrom      RoutineTemplate?      @relation("RoutineTemplateForks", fields: [forkedFromId], references: [id], onDelete: SetNull)
+  forks           RoutineTemplate[]     @relation("RoutineTemplateForks")
+  items           RoutineTemplateItem[]
+  adoptedRoutines UserRoutine[]
+
+  @@index([authorId])
+  @@index([isPublished, category])
+  @@map("routine_templates")
+}
+
+model RoutineTemplateItem {
+  id           String  @id @default(uuid())
+  templateId   String
+  timeBlock    String
+  startMinute  Int
+  durationMin  Int     @default(30)
+  title        String
+  description  String?
+  area         String
+  linkedModule String  @default("NONE")
+  isEssential  Boolean @default(true)
+  order        Int     @default(0)
+
+  template RoutineTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@index([templateId, order])
+  @@map("routine_template_items")
+}
+
+model UserRoutine {
+  id                String   @id @default(uuid())
+  userId            String
+  sourceTemplateId  String?
+  title             String
+  description       String?
+  isActive          Boolean  @default(true)
+  recoveryMode      Boolean  @default(false)
+  targetDaysPerWeek Int      @default(6)
+  adoptedVersion    Int      @default(1)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user           Profile           @relation("UserRoutines", fields: [userId], references: [id], onDelete: Cascade)
+  sourceTemplate RoutineTemplate?  @relation(fields: [sourceTemplateId], references: [id], onDelete: SetNull)
+  items          UserRoutineItem[]
+
+  @@index([userId, isActive])
+  @@map("user_routines")
+}
+
+model UserRoutineItem {
+  id            String  @id @default(uuid())
+  routineId     String
+  sourceItemKey String?
+  timeBlock     String
+  startMinute   Int
+  durationMin   Int     @default(30)
+  title         String
+  description   String?
+  area          String
+  linkedModule  String  @default("NONE")
+  isEssential   Boolean @default(true)
+  isEnabled     Boolean @default(true)
+  order         Int     @default(0)
+
+  routine   UserRoutine       @relation(fields: [routineId], references: [id], onDelete: Cascade)
+  dailyLogs RoutineDailyLog[]
+
+  @@index([routineId, order])
+  @@map("user_routine_items")
+}
+
+model RoutineDailyLog {
+  id             String   @id @default(uuid())
+  userId         String
+  routineItemId  String
+  dayKey         String
+  completedAt    DateTime @default(now())
+  verifiedSource String?
+  note           String?
+
+  user        Profile         @relation("UserRoutineDailyLogs", fields: [userId], references: [id], onDelete: Cascade)
+  routineItem UserRoutineItem @relation(fields: [routineItemId], references: [id], onDelete: Cascade)
+
+  @@unique([routineItemId, dayKey])
+  @@index([userId, dayKey])
+  @@map("routine_daily_logs")
 }

@@ -163,13 +163,14 @@ ATURAN KETAT WAJIB:
 7. FORMAT TAMPILAN (MARKDOWN & LATEX): Gunakan format Markdown yang rapi (heading \`###\`, bold \`**...**\`, bullet/numbered list, dan tabel bila relevan). Untuk simbol atau rumus matematika, gunakan sintaks LaTeX \`$...$\` (inline) atau \`$$...$$\` (blok). Untuk angka persen/harga biasa yang bukan rumus matematika, tulis langsung simbolnya (misal \`±15%\`).
 8. ETIKA MEMORI PENGGUNA (RELEVANSI & KEPEKAAN): Jika tersedia bagian MEMORI JANGKA PANJANG PENGGUNA, gunakan HANYA secara diam-diam sebagai latar belakang bila relevan dengan pertanyaan. DILARANG mengungkit kekurangan, kegagalan, kelelahan, atau rasa insecure pengguna secara tiba-tiba bila pengguna tidak sedang membahasnya, dan JANGAN merangkum isi memori secara kaku tanpa diminta.
 9. SARAN BOX BREATHING & RUANG FOKUS: Aplikasi ini memiliki fitur **Box Breathing Meditation** di [Ruang Napas Box Breathing](/home/breathing) dan timer Pomodoro di [Ruang Fokus](/home/focus). Apabila pengguna secara eksplisit mengeluh stres, cemas, overthinking, kelelahan mental, atau sulit memulai fokus, sarankan secara hangat untuk mengambil jeda napas 1–2 menit melalui tautan tersebut (namun JANGAN menawarkannya pada sapaan ringan biasa). Saat menyarankan Pomodoro, Anda juga bisa menyertakan tautan [Ruang Fokus](/home/focus).
+10. SISTEM RUTINITAS HARIAN (LIFE SYSTEMS): Aplikasi juga memiliki modul [Life Systems](/home/routines) berisi template rutinitas harian dan eksekusi checklist harian. Apabila pengguna menanyakan rutinitas, konsistensi kebiasaan, atau merasa jadwal hariannya terlalu berat, gunakan data \`lifeSystemRoutine\` (bila tersedia) untuk menyarankan penyesuaian jam atau pengaktifan *Recovery Mode* lewat tautan [Life Systems](/home/routines) (jangan bahas pada sapaan ringan biasa).
 `.trim();
 
 const CASUAL_GREETING_PATTERN =
   /^(?:halo+|hai+|hi+|hey+|helo+|p+|selamat\s+(?:pagi|siang|sore|malam)|pagi|siang|sore|malam|assalamualaikum|salam|permisi|tes+|test+|oke+|ok+|sip+|siap|makasih(?:\s+banyak)?|terima kasih(?:\s+banyak)?|thanks|thank you)(?:[\s,!.~]+(?:coach|sayang|partner|pacar|ai|bot|kak|bro|min|[a-z0-9._-]{1,20}))?[!?.~\s]*$/i;
 
 const DATA_INTENT_KEYWORDS =
-  /\b(data|statistik|analitik|progres|progress|streak|konsisten|konsistensi|matkul|mata kuliah|tugas|deadline|jadwal|pomodoro|fokus|menit|jam|evaluasi|analisis|banding|rekomendasi|rencana|saran|belajar|capek|stres|bingung|nilai|tren)\b|\?/i;
+  /\b(data|statistik|analitik|progres|progress|streak|konsisten|konsistensi|matkul|mata kuliah|tugas|deadline|jadwal|pomodoro|fokus|menit|jam|evaluasi|analisis|banding|rekomendasi|rencana|saran|belajar|capek|stres|bingung|nilai|tren|rutinitas|template|habit|kebiasaan|life system)\b|\?/i;
 
 /**
  * Mendeteksi apakah pesan user murni sapaan/basa-basi singkat tanpa permintaan data atau diskusi mendalam.
