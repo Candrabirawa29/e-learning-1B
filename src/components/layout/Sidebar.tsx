@@ -53,7 +53,7 @@ export function SidebarNav({ session, isMobile = false }: SidebarNavProps) {
     { href: "/home/breathing", label: "Box Breathing", icon: Wind },
     { href: "/home/routines", label: "Life Systems", icon: Layers },
     { href: "/home/study-analytics", label: "Analitik Belajar", icon: BarChart2 },
-    { href: "/home/kosakata", label: "Kosakata", icon: BookA },
+    { href: "/home/kosakata", label: "Ruang Pengetahuan", icon: BookA },
   ];
 
   const memberManagementLinks = [

@@ -1,0 +1,74 @@
+import { Metadata } from "next";
+import { notFound } from "next/navigation";
+import { prisma } from "@/lib/prisma";
+import { requireUser } from "@/lib/auth/session";
+import { visibleCoursesWhere } from "@/lib/courses/course-filter";
+import {
+  getOwnedStudyDocumentDetail,
+  getUserFoldersAndTags,
+} from "@/lib/knowledge/knowledge-queries";
+import { LearningEditorClient } from "@/components/knowledge/LearningEditorClient";
+import type { StudyDocumentType } from "@/lib/knowledge/knowledge-logic";
+
+export const dynamic = "force-dynamic";
+
+export const metadata: Metadata = {
+  title: "Learning Editor | Ruang Pengetahuan",
+  description: "Editor belajar terstruktur untuk catatan, ringkasan, dan panduan studi.",
+};
+
+interface PageProps {
+  params: Promise<{ docId: string }>;
+}
+
+export default async function StudyDocumentEditorPage({ params }: PageProps) {
+  const { docId } = await params;
+  const session = await requireUser();
+  const userId = session.user!.id;
+
+  const doc = await getOwnedStudyDocumentDetail(docId, userId);
+  if (!doc) {
+    notFound();
+  }
+
+  const [courses, { folders }, availableTerms, availableDocs] = await Promise.all([
+    prisma.course.findMany({
+      where: {
+        ...visibleCoursesWhere(session, { includeArchived: false }),
+      },
+      select: { id: true, name: true, code: true },
+      orderBy: { name: "asc" },
+    }),
+    getUserFoldersAndTags(userId),
+    prisma.glossaryTerm.findMany({
+      where: { userId, archivedAt: null },
+      select: { id: true, term: true, shortDefinition: true },
+      orderBy: { term: "asc" },
+      take: 100,
+    }),
+    prisma.studyDocument.findMany({
+      where: {
+        ownerId: userId,
+        archivedAt: null,
+        id: { not: doc.id },
+      },
+      select: { id: true, title: true, type: true },
+      orderBy: { updatedAt: "desc" },
+      take: 50,
+    }),
+  ]);
+
+  return (
+    <LearningEditorClient
+      initialDoc={doc}
+      courses={courses}
+      folders={folders}
+      availableTerms={availableTerms}
+      availableDocs={availableDocs.map((d) => ({
+        id: d.id,
+        title: d.title,
+        type: d.type as StudyDocumentType,
+      }))}
+    />
+  );
+}

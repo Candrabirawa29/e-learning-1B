@@ -139,6 +139,9 @@ model Profile {
   authoredTemplates    RoutineTemplate[] @relation("UserAuthoredTemplates")
   userRoutines         UserRoutine[]     @relation("UserRoutines")
   routineDailyLogs     RoutineDailyLog[] @relation("UserRoutineDailyLogs")
+  studyDocuments       StudyDocument[]   @relation("UserStudyDocuments")
+  documentFolders      DocumentFolder[]  @relation("UserDocumentFolders")
+  documentTags         DocumentTag[]     @relation("UserDocumentTags")
 
   @@map("profiles")
 }
@@ -200,6 +203,7 @@ model Course {
   pjs         CoursePJ[]
   focusSessions FocusSession[]
   glossaryTerms GlossaryTerm[]
+  studyDocuments StudyDocument[]
 
   @@index([classId])
   @@index([ownerId])
@@ -509,6 +513,7 @@ model GlossaryTerm {
 
   user   Profile @relation("UserGlossaryTerms", fields: [userId], references: [id], onDelete: Cascade)
   course Course? @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  documentLinks DocumentTermLink[]
 
   @@unique([userId, termKey])
   @@index([userId, archivedAt])
@@ -642,4 +647,125 @@ model RoutineDailyLog {
   @@unique([routineItemId, dayKey])
   @@index([userId, dayKey])
   @@map("routine_daily_logs")
+}
+
+enum DocumentType {
+  NOTE
+  SUMMARY
+  CHEAT_SHEET
+  LECTURE_NOTE
+  STUDY_GUIDE
+  IDEA
+  RESOURCE
+}
+
+enum DocumentVisibility {
+  PRIVATE
+  WORKSPACE
+}
+
+model DocumentFolder {
+  id        String   @id @default(uuid())
+  ownerId   String
+  name      String
+  color     String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  owner     Profile         @relation("UserDocumentFolders", fields: [ownerId], references: [id], onDelete: Cascade)
+  documents StudyDocument[]
+
+  @@unique([ownerId, name])
+  @@index([ownerId])
+  @@map("document_folders")
+}
+
+model DocumentTag {
+  id        String   @id @default(uuid())
+  ownerId   String
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  owner         Profile               @relation("UserDocumentTags", fields: [ownerId], references: [id], onDelete: Cascade)
+  documentLinks DocumentTagRelation[]
+
+  @@unique([ownerId, name])
+  @@index([ownerId])
+  @@map("document_tags")
+}
+
+model StudyDocument {
+  id             String             @id @default(uuid())
+  ownerId        String
+  courseId       String?
+  folderId       String?
+  title          String
+  type           DocumentType       @default(NOTE)
+  content        Json
+  plainText      String             @default("") @db.Text
+  excerpt        String?
+  visibility     DocumentVisibility @default(PRIVATE)
+  isFavorite     Boolean            @default(false)
+  wordCount      Int                @default(0)
+  version        Int                @default(1)
+  lastAccessedAt DateTime           @default(now())
+  archivedAt     DateTime?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  owner         Profile               @relation("UserStudyDocuments", fields: [ownerId], references: [id], onDelete: Cascade)
+  course        Course?               @relation(fields: [courseId], references: [id], onDelete: SetNull)
+  folder        DocumentFolder?       @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  tagLinks      DocumentTagRelation[]
+  termLinks     DocumentTermLink[]
+  outgoingLinks DocumentLink[]        @relation("SourceDocumentLinks")
+  incomingLinks DocumentLink[]        @relation("TargetDocumentLinks")
+
+  @@index([ownerId, archivedAt, updatedAt])
+  @@index([ownerId, type])
+  @@index([ownerId, folderId])
+  @@index([ownerId, isFavorite])
+  @@index([courseId])
+  @@map("study_documents")
+}
+
+model DocumentTagRelation {
+  documentId String
+  tagId      String
+
+  document StudyDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  tag      DocumentTag   @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([documentId, tagId])
+  @@index([tagId])
+  @@map("document_tag_relations")
+}
+
+model DocumentTermLink {
+  id         String   @id @default(uuid())
+  documentId String
+  termId     String
+  createdAt  DateTime @default(now())
+
+  document StudyDocument @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  term     GlossaryTerm  @relation(fields: [termId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, termId])
+  @@index([termId])
+  @@map("document_term_links")
+}
+
+model DocumentLink {
+  id          String   @id @default(uuid())
+  sourceDocId String
+  targetDocId String
+  createdAt   DateTime @default(now())
+
+  sourceDoc StudyDocument @relation("SourceDocumentLinks", fields: [sourceDocId], references: [id], onDelete: Cascade)
+  targetDoc StudyDocument @relation("TargetDocumentLinks", fields: [targetDocId], references: [id], onDelete: Cascade)
+
+  @@unique([sourceDocId, targetDocId])
+  @@index([targetDocId])
+  @@map("document_links")
 }
