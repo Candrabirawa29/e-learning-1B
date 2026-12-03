@@ -12,6 +12,8 @@ import {
   getStarterDocumentContent,
   UpdateDocumentMetadataSchema,
 } from "../src/lib/knowledge/knowledge-logic";
+import { executeStudyDocumentAutosave } from "../src/lib/knowledge/knowledge-autosave";
+import type { CurrentUserSession } from "../src/lib/auth/session";
 
 const ROOT = process.cwd();
 
@@ -143,16 +145,30 @@ describe("Knowledge Space - Schema, Security & Wiring Contracts", () => {
     assert.ok(schema.includes("onDelete: SetNull"));
   });
 
-  test("Server actions & upload route menegakkan session, assertCanMutate, PRIVATE ownership, dan optimistic concurrency", () => {
+  test("Autosave handler & route menegakkan session, assertCanMutate, PRIVATE ownership, dan optimistic concurrency", () => {
+    const autosaveLibSrc = fs.readFileSync(
+      path.join(ROOT, "src/lib/knowledge/knowledge-autosave.ts"),
+      "utf8"
+    );
+    assert.ok(autosaveLibSrc.includes("assertCanMutate(session)"));
+    assert.ok(autosaveLibSrc.includes("ownerId: userId"));
+    assert.ok(autosaveLibSrc.includes("expectedVersion"));
+    assert.ok(autosaveLibSrc.includes("conflict: true"));
+
+    const autosaveRouteSrc = fs.readFileSync(
+      path.join(ROOT, "src/app/api/knowledge/documents/[docId]/autosave/route.ts"),
+      "utf8"
+    );
+    assert.ok(autosaveRouteSrc.includes("getCurrentSession()"));
+    assert.ok(autosaveRouteSrc.includes("executeStudyDocumentAutosave"));
+
     const actionsSrc = fs.readFileSync(
       path.join(ROOT, "src/actions/knowledge.ts"),
       "utf8"
     );
     assert.ok(actionsSrc.includes("requireUser()"));
     assert.ok(actionsSrc.includes("assertCanMutate(session)"));
-    assert.ok(actionsSrc.includes("ownerId: userId"));
-    assert.ok(actionsSrc.includes("expectedVersion"));
-    assert.ok(actionsSrc.includes("conflict: true"));
+    assert.ok(actionsSrc.includes("executeStudyDocumentAutosave"));
 
     const uploadSrc = fs.readFileSync(
       path.join(ROOT, "src/app/api/knowledge/upload-image/route.ts"),
@@ -204,5 +220,66 @@ describe("Knowledge Space - Schema, Security & Wiring Contracts", () => {
       editorPageSrc.includes("getOwnedStudyDocumentDetail(userId, docId"),
       "Urutan argumen getOwnedStudyDocumentDetail harus (userId, docId) agar tidak memicu 404"
     );
+  });
+
+  test("executeStudyDocumentAutosave menolak sesi invalid (401), View-As (403), dan payload invalid (400)", async () => {
+    const anonSession = {
+      user: null,
+      profile: null,
+      membership: null,
+      realRole: "GUEST",
+      effectiveRole: "GUEST",
+      assignedCourseIds: [],
+      isViewAs: false,
+      viewAsRole: null,
+      isImpersonating: false,
+      impersonatedUser: null,
+    } as unknown as CurrentUserSession;
+
+    const r401 = await executeStudyDocumentAutosave(anonSession, {});
+    assert.equal(r401.success, false);
+    assert.equal(r401.status, 401);
+
+    const viewAsSession: CurrentUserSession = {
+      user: { id: "u1", email: "admin@example.com" },
+      profile: {
+        id: "u1",
+        email: "admin@example.com",
+        name: "Admin",
+        avatarUrl: null,
+        mustChangePassword: false,
+        isActive: true,
+        activatedAt: new Date(),
+      },
+      membership: { id: "m1", classId: "c1", role: "ADMIN" },
+      realRole: "ADMIN",
+      effectiveRole: "MEMBER",
+      assignedCourseIds: [],
+      isViewAs: true,
+      viewAsRole: "MEMBER",
+      isImpersonating: false,
+      impersonatedUser: null,
+    };
+
+    const r403 = await executeStudyDocumentAutosave(viewAsSession, {});
+    assert.equal(r403.success, false);
+    assert.equal(r403.status, 403);
+    assert.ok(r403.error?.includes("View As"));
+
+    const activeSession: CurrentUserSession = {
+      ...viewAsSession,
+      effectiveRole: "ADMIN",
+      isViewAs: false,
+      viewAsRole: null,
+    };
+
+    const r400 = await executeStudyDocumentAutosave(activeSession, {
+      id: "not-a-uuid",
+      expectedVersion: 1,
+      title: "",
+      content: {},
+    });
+    assert.equal(r400.success, false);
+    assert.equal(r400.status, 400);
   });
 });

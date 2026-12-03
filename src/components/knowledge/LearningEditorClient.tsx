@@ -31,7 +31,6 @@ import {
 import { toast } from "sonner";
 import {
   archiveStudyDocumentAction,
-  autosaveStudyDocumentAction,
   deleteStudyDocumentAction,
   linkRelatedDocumentAction,
   linkTermToDocumentAction,
@@ -102,6 +101,7 @@ export function LearningEditorClient({
   const [folders, setFolders] = useState<DocumentFolderDto[]>(initialFolders);
   const [title, setTitle] = useState(initialDoc.title);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
+  const [saveErrorDetail, setSaveErrorDetail] = useState<string | null>(null);
   const [distractionFree, setDistractionFree] = useState(false);
   const [panelOpen, setPanelOpen] = useState(true);
   const [imageDialogOpen, setImageDialogOpen] = useState(false);
@@ -147,6 +147,8 @@ export function LearningEditorClient({
     (initialDoc.content as Record<string, unknown>) ?? { type: "doc", content: [] }
   );
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isSavingRef = useRef<boolean>(false);
+  const queuedSaveRef = useRef<boolean>(false);
   const slashStateRef = useRef(slashState);
 
   useEffect(() => {
@@ -166,20 +168,55 @@ export function LearningEditorClient({
       setSaveStatus("offline");
       return;
     }
-    setSaveStatus("saving");
-    try {
-      const res = await autosaveStudyDocumentAction({
-        id: doc.id,
-        title: titleRef.current.trim() || "Dokumen Tanpa Judul",
-        content: contentRef.current,
-        expectedVersion: versionRef.current,
-      });
+    if (isSavingRef.current) {
+      queuedSaveRef.current = true;
+      return;
+    }
 
-      if (!res.success) {
-        if (res.conflict) {
+    isSavingRef.current = true;
+    setSaveStatus("saving");
+    setSaveErrorDetail(null);
+
+    try {
+      const response = await fetch(
+        `/api/knowledge/documents/${encodeURIComponent(doc.id)}/autosave`,
+        {
+          method: "PATCH",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: titleRef.current.trim() || "Dokumen Tanpa Judul",
+            content: contentRef.current,
+            expectedVersion: versionRef.current,
+          }),
+        }
+      );
+
+      let res: {
+        success?: boolean;
+        version?: number;
+        wordCount?: number;
+        conflict?: boolean;
+        error?: string;
+      } = {};
+      try {
+        res = (await response.json()) as typeof res;
+      } catch {
+        res = {};
+      }
+
+      if (!response.ok || !res.success) {
+        const errMsg =
+          res.error ||
+          (response.status === 401
+            ? "Sesi login berakhir. Silakan muat ulang atau login kembali."
+            : `Gagal menyimpan (HTTP ${response.status}).`);
+        if (response.status === 409 || res.conflict) {
           setSaveStatus("conflict");
+          setSaveErrorDetail(errMsg);
         } else {
           setSaveStatus("error");
+          setSaveErrorDetail(errMsg);
         }
         return;
       }
@@ -194,8 +231,18 @@ export function LearningEditorClient({
         );
       }
       setSaveStatus("saved");
-    } catch {
+      setSaveErrorDetail(null);
+    } catch (err) {
       setSaveStatus("error");
+      setSaveErrorDetail(
+        err instanceof Error ? err.message : "Koneksi ke server gagal."
+      );
+    } finally {
+      isSavingRef.current = false;
+      if (queuedSaveRef.current) {
+        queuedSaveRef.current = false;
+        void performAutosave();
+      }
     }
   }, [doc.id]);
 
@@ -346,10 +393,34 @@ export function LearningEditorClient({
   }, [saveStatus]);
 
   useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+        void performAutosave();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [performAutosave]);
+
+  useEffect(() => {
     return () => {
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     };
   }, []);
+
+  const handleBackToHub = async () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (saveStatus === "unsaved") {
+      await performAutosave();
+    }
+    router.push("/home/kosakata");
+    router.refresh();
+  };
 
   const handleTitleChange = (value: string) => {
     setTitle(value);
@@ -550,13 +621,14 @@ export function LearningEditorClient({
       {/* Top Bar */}
       <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs">
         <div className="flex min-w-0 items-center gap-3">
-          <Link
-            href="/home/kosakata"
+          <button
+            type="button"
+            onClick={() => void handleBackToHub()}
             className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-muted hover:text-foreground"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Ruang Pengetahuan
-          </Link>
+          </button>
 
           <div className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
             {doc.folder?.name && (
@@ -602,7 +674,11 @@ export function LearningEditorClient({
             {saveStatus === "error" && (
               <button
                 type="button"
-                onClick={() => void performAutosave()}
+                title={saveErrorDetail ?? "Gagal menyimpan. Klik untuk coba lagi."}
+                onClick={() => {
+                  if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+                  void performAutosave();
+                }}
                 className="inline-flex items-center gap-1 rounded-md bg-destructive/10 px-2 py-1 text-destructive hover:bg-destructive/20"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
@@ -689,6 +765,33 @@ export function LearningEditorClient({
           </button>
         </div>
       </div>
+
+      {/* Save Error / Conflict Detail Banner */}
+      {(saveStatus === "error" || saveStatus === "conflict") && saveErrorDetail && (
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-2 text-xs text-destructive">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{saveErrorDetail}</span>
+          </div>
+          {saveStatus === "error" ? (
+            <button
+              type="button"
+              onClick={() => void performAutosave()}
+              className="shrink-0 rounded-md bg-destructive px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+            >
+              Coba Lagi
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="shrink-0 rounded-md bg-amber-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:opacity-90"
+            >
+              Muat Ulang
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Main Editor + Collapsible Metadata Grid */}
       <div

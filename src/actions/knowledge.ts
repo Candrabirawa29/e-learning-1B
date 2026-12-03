@@ -7,7 +7,6 @@ import { DocumentType, Prisma } from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import {
-  AutosaveStudyDocumentSchema,
   CreateStudyDocumentSchema,
   DOCUMENT_TYPE_MAP,
   FolderMutationSchema,
@@ -15,6 +14,8 @@ import {
   computeDocumentMetrics,
   getStarterDocumentContent,
 } from "@/lib/knowledge/knowledge-logic";
+import { AutosaveStudyDocumentSchema } from "@/lib/knowledge/knowledge-logic";
+import { executeStudyDocumentAutosave } from "@/lib/knowledge/knowledge-autosave";
 import {
   ListDocumentsQuery,
   getKnowledgeOverviewStats,
@@ -124,62 +125,18 @@ export async function autosaveStudyDocumentAction(
   error?: string;
 }> {
   const session = await requireUser();
-  try {
-    assertCanMutate(session);
-  } catch (err: unknown) {
-    return { success: false, error: err instanceof Error ? err.message : "Aksi ditolak." };
+  const result = await executeStudyDocumentAutosave(session, rawInput);
+  if (result.success) {
+    revalidatePath("/home/kosakata");
   }
-
-  const parsed = AutosaveStudyDocumentSchema.safeParse(rawInput);
-  if (!parsed.success) {
-    return { success: false, error: parsed.error.issues[0]?.message || "Konten tidak valid." };
-  }
-
-  const userId = session.user!.id;
-  const { id, expectedVersion, title, content } = parsed.data;
-  const metrics = computeDocumentMetrics(content);
-
-  const updateRes = await prisma.studyDocument.updateMany({
-    where: {
-      id,
-      ownerId: userId,
-      version: expectedVersion,
-    },
-    data: {
-      title,
-      content: content as unknown as Prisma.InputJsonValue,
-      plainText: metrics.plainText,
-      excerpt: metrics.excerpt,
-      wordCount: metrics.wordCount,
-      version: { increment: 1 },
-      lastAccessedAt: new Date(),
-    },
-  });
-
-  if (updateRes.count === 0) {
-    const existing = await prisma.studyDocument.findFirst({
-      where: { id, ownerId: userId },
-      select: { version: true },
-    });
-
-    if (!existing) {
-      return { success: false, error: "Dokumen tidak ditemukan atau bukan milik Anda." };
-    }
-
-    return {
-      success: false,
-      conflict: true,
-      serverVersion: existing.version,
-      error: "Versi dokumen berubah di sesi lain. Muat ulang untuk menyinkronkan.",
-    };
-  }
-
-  revalidateKnowledgePaths(id);
   return {
-    success: true,
-    version: expectedVersion + 1,
-    wordCount: metrics.wordCount,
-    updatedAt: new Date().toISOString(),
+    success: result.success,
+    version: result.version,
+    wordCount: result.wordCount,
+    updatedAt: result.updatedAt,
+    conflict: result.conflict,
+    serverVersion: result.serverVersion,
+    error: result.error,
   };
 }
 
