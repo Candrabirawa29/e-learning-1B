@@ -27,7 +27,7 @@ export default async function KosakataPage() {
       where: {
         ...visibleCoursesWhere(session, { includeArchived: false }),
       },
-      select: { id: true, name: true, code: true },
+      select: { id: true, name: true, code: true, kind: true },
       orderBy: { name: "asc" },
     }),
     getKnowledgeOverviewStats(userId),

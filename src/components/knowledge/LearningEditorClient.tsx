@@ -28,17 +28,35 @@ import {
   WifiOff,
   X,
 } from "lucide-react";
+import { toast } from "sonner";
 import {
   archiveStudyDocumentAction,
   autosaveStudyDocumentAction,
   deleteStudyDocumentAction,
   linkRelatedDocumentAction,
   linkTermToDocumentAction,
+  saveDocumentFolderAction,
   toggleStudyDocumentFavoriteAction,
   unlinkRelatedDocumentAction,
   unlinkTermFromDocumentAction,
   updateStudyDocumentMetadataAction,
 } from "@/actions/knowledge";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import type { SearchableCourse } from "@/lib/focus/context-search";
 import {
   computeDocumentMetrics,
   DOCUMENT_TYPE_MAP,
@@ -52,6 +70,11 @@ import type {
 import { createKnowledgeEditorExtensions } from "./KnowledgeEditorExtensions";
 import { EditorToolbar } from "./EditorToolbar";
 import {
+  CourseSearchCombobox,
+  FolderSearchCombobox,
+  KnowledgeLinkCombobox,
+} from "./KnowledgeComboboxes";
+import {
   filterSlashCommands,
   SlashCommandMenu,
   type SlashCommandItem,
@@ -61,7 +84,7 @@ type SaveStatus = "saved" | "saving" | "unsaved" | "error" | "offline" | "confli
 
 interface LearningEditorClientProps {
   initialDoc: StudyDocumentDetailDto;
-  courses: { id: string; name: string; code: string | null }[];
+  courses: SearchableCourse[];
   folders: DocumentFolderDto[];
   availableTerms: { id: string; term: string; shortDefinition: string | null }[];
   availableDocs: { id: string; title: string; type: StudyDocumentType }[];
@@ -70,12 +93,13 @@ interface LearningEditorClientProps {
 export function LearningEditorClient({
   initialDoc,
   courses,
-  folders,
+  folders: initialFolders,
   availableTerms,
   availableDocs,
 }: LearningEditorClientProps) {
   const router = useRouter();
   const [doc, setDoc] = useState<StudyDocumentDetailDto>(initialDoc);
+  const [folders, setFolders] = useState<DocumentFolderDto[]>(initialFolders);
   const [title, setTitle] = useState(initialDoc.title);
   const [saveStatus, setSaveStatus] = useState<SaveStatus>("saved");
   const [distractionFree, setDistractionFree] = useState(false);
@@ -96,11 +120,8 @@ export function LearningEditorClient({
   const [metaTags, setMetaTags] = useState<string[]>(initialDoc.tags);
   const [tagDraft, setTagDraft] = useState("");
   const [savingMeta, setSavingMeta] = useState(false);
-  const [metaNotice, setMetaNotice] = useState<string | null>(null);
 
   // Knowledge Connections state
-  const [selectedTermId, setSelectedTermId] = useState("");
-  const [selectedDocId, setSelectedDocId] = useState("");
   const [linkingBusy, setLinkingBusy] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -342,6 +363,7 @@ export function LearningEditorClient({
     const res = await toggleStudyDocumentFavoriteAction(doc.id);
     if (!res.success) {
       setDoc((prev) => ({ ...prev, isFavorite: !nextFav }));
+      toast.error(res.error ?? "Gagal memperbarui favorit.");
     }
   };
 
@@ -353,6 +375,9 @@ export function LearningEditorClient({
         ...prev,
         archivedAt: nextArchive ? new Date().toISOString() : null,
       }));
+      toast.success(nextArchive ? "Dokumen diarsipkan." : "Dokumen dipulihkan.");
+    } else {
+      toast.error(res.error ?? "Gagal memperbarui status arsip.");
     }
   };
 
@@ -360,12 +385,35 @@ export function LearningEditorClient({
     setDeleting(true);
     const res = await deleteStudyDocumentAction(doc.id);
     if (res.success) {
+      toast.success("Dokumen dihapus.");
       router.push("/home/kosakata");
       router.refresh();
       return;
     }
     setDeleting(false);
     setConfirmDeleteOpen(false);
+    toast.error(res.error ?? "Gagal menghapus dokumen.");
+  };
+
+  const handleInlineCreateFolder = async (
+    name: string
+  ): Promise<DocumentFolderDto | null> => {
+    const res = await saveDocumentFolderAction({ name });
+    if (res.success && res.folder) {
+      const createdFolder: DocumentFolderDto = {
+        id: res.folder.id,
+        name: res.folder.name,
+        color: res.folder.color,
+        documentCount: 0,
+      };
+      setFolders((prev) =>
+        [...prev, createdFolder].sort((a, b) => a.name.localeCompare(b.name))
+      );
+      toast.success(`Folder "${res.folder.name}" dibuat.`);
+      return createdFolder;
+    }
+    toast.error(res.error ?? "Gagal membuat folder.");
+    return null;
   };
 
   const handleAddTag = () => {
@@ -379,7 +427,6 @@ export function LearningEditorClient({
 
   const handleSaveMetadata = async () => {
     setSavingMeta(true);
-    setMetaNotice(null);
     const res = await updateStudyDocumentMetadataAction({
       id: doc.id,
       type: metaType,
@@ -396,7 +443,9 @@ export function LearningEditorClient({
         ...prev,
         type: metaType,
         courseId: metaCourseId || null,
-        course: courseObj,
+        course: courseObj
+          ? { id: courseObj.id, name: courseObj.name, code: courseObj.code }
+          : null,
         folderId: metaFolderId || null,
         folder: folderObj
           ? { id: folderObj.id, name: folderObj.name, color: folderObj.color }
@@ -404,30 +453,30 @@ export function LearningEditorClient({
         excerpt: metaExcerpt.trim() || null,
         tags: metaTags,
       }));
-      setMetaNotice("Metadata tersimpan.");
-      setTimeout(() => setMetaNotice(null), 2500);
+      toast.success("Metadata dokumen tersimpan.");
     } else {
-      setMetaNotice(res.error ?? "Gagal menyimpan metadata.");
+      toast.error(res.error ?? "Gagal menyimpan metadata.");
     }
   };
 
-  const handleLinkTerm = async () => {
-    if (!selectedTermId) return;
+  const handleLinkTerm = async (termId: string) => {
     setLinkingBusy(true);
     const res = await linkTermToDocumentAction({
       documentId: doc.id,
-      termId: selectedTermId,
+      termId,
     });
     setLinkingBusy(false);
     if (res.success) {
-      const termObj = availableTerms.find((t) => t.id === selectedTermId);
+      const termObj = availableTerms.find((t) => t.id === termId);
       if (termObj && !doc.linkedTerms.some((lt) => lt.id === termObj.id)) {
         setDoc((prev) => ({
           ...prev,
           linkedTerms: [...prev.linkedTerms, termObj],
         }));
       }
-      setSelectedTermId("");
+      toast.success("Istilah berhasil ditautkan.");
+    } else {
+      toast.error(res.error ?? "Gagal menautkan istilah.");
     }
   };
 
@@ -446,23 +495,24 @@ export function LearningEditorClient({
     }
   };
 
-  const handleLinkDoc = async () => {
-    if (!selectedDocId) return;
+  const handleLinkDoc = async (targetDocId: string) => {
     setLinkingBusy(true);
     const res = await linkRelatedDocumentAction({
       sourceDocId: doc.id,
-      targetDocId: selectedDocId,
+      targetDocId,
     });
     setLinkingBusy(false);
     if (res.success) {
-      const target = availableDocs.find((d) => d.id === selectedDocId);
+      const target = availableDocs.find((d) => d.id === targetDocId);
       if (target && !doc.linkedDocuments.some((rd) => rd.id === target.id)) {
         setDoc((prev) => ({
           ...prev,
           linkedDocuments: [...prev.linkedDocuments, target],
         }));
       }
-      setSelectedDocId("");
+      toast.success("Dokumen terkait ditambahkan.");
+    } else {
+      toast.error(res.error ?? "Gagal menautkan dokumen.");
     }
   };
 
@@ -493,22 +543,22 @@ export function LearningEditorClient({
     <div
       className={
         distractionFree
-          ? "fixed inset-0 z-40 overflow-y-auto bg-white px-4 py-6 dark:bg-slate-950 sm:px-8"
+          ? "fixed inset-0 z-40 overflow-y-auto bg-background px-4 py-6 sm:px-8"
           : "space-y-4 pb-12"
       }
     >
       {/* Top Bar */}
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white px-4 py-3 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+      <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 rounded-2xl border border-border bg-card px-4 py-3 shadow-xs">
         <div className="flex min-w-0 items-center gap-3">
           <Link
             href="/home/kosakata"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-border px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-muted hover:text-foreground"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Ruang Pengetahuan
           </Link>
 
-          <div className="hidden items-center gap-1.5 text-xs text-slate-400 sm:flex">
+          <div className="hidden items-center gap-1.5 text-xs text-muted-foreground sm:flex">
             {doc.folder?.name && (
               <>
                 <FolderOpen className="h-3.5 w-3.5" />
@@ -544,7 +594,7 @@ export function LearningEditorClient({
               </span>
             )}
             {saveStatus === "offline" && (
-              <span className="inline-flex items-center gap-1 text-slate-500">
+              <span className="inline-flex items-center gap-1 text-muted-foreground">
                 <WifiOff className="h-3.5 w-3.5" />
                 Offline
               </span>
@@ -553,7 +603,7 @@ export function LearningEditorClient({
               <button
                 type="button"
                 onClick={() => void performAutosave()}
-                className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-2 py-1 text-rose-600 hover:bg-rose-100 dark:bg-rose-950/50 dark:text-rose-400"
+                className="inline-flex items-center gap-1 rounded-md bg-destructive/10 px-2 py-1 text-destructive hover:bg-destructive/20"
               >
                 <RefreshCw className="h-3.5 w-3.5" />
                 Gagal menyimpan · Coba lagi
@@ -578,7 +628,7 @@ export function LearningEditorClient({
             className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition ${
               doc.isFavorite
                 ? "border-amber-200 bg-amber-50 text-amber-500 dark:border-amber-900/60 dark:bg-amber-950/40"
-                : "border-slate-200 text-slate-400 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                : "border-border text-muted-foreground hover:bg-muted"
             }`}
           >
             <Star className={`h-4 w-4 ${doc.isFavorite ? "fill-amber-400" : ""}`} />
@@ -588,7 +638,7 @@ export function LearningEditorClient({
             type="button"
             onClick={() => setDistractionFree((prev) => !prev)}
             title={distractionFree ? "Keluar dari mode fokus" : "Mode bebas gangguan"}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
           >
             {distractionFree ? (
               <Minimize2 className="h-3.5 w-3.5" />
@@ -605,7 +655,7 @@ export function LearningEditorClient({
               type="button"
               onClick={() => setPanelOpen((prev) => !prev)}
               title="Panel metadata & koneksi"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border px-2.5 text-xs font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
             >
               {panelOpen ? (
                 <PanelRightClose className="h-3.5 w-3.5" />
@@ -620,7 +670,7 @@ export function LearningEditorClient({
             type="button"
             onClick={handleToggleArchive}
             title={doc.archivedAt ? "Pulihkan dari arsip" : "Arsipkan dokumen"}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-muted-foreground hover:bg-muted"
           >
             {doc.archivedAt ? (
               <ArchiveRestore className="h-4 w-4" />
@@ -633,7 +683,7 @@ export function LearningEditorClient({
             type="button"
             onClick={() => setConfirmDeleteOpen(true)}
             title="Hapus dokumen"
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-rose-500 hover:bg-rose-50 dark:border-slate-700 dark:hover:bg-rose-950/40"
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-border text-destructive hover:bg-destructive/10"
           >
             <Trash2 className="h-4 w-4" />
           </button>
@@ -656,16 +706,16 @@ export function LearningEditorClient({
             />
           </div>
 
-          <div className="rounded-2xl border border-slate-200 bg-white px-6 py-8 shadow-sm dark:border-slate-800 dark:bg-slate-900 sm:px-10">
+          <div className="rounded-2xl border border-border bg-card px-6 py-8 shadow-xs sm:px-10">
             <input
               type="text"
               value={title}
               onChange={(e) => handleTitleChange(e.target.value)}
               placeholder="Judul dokumen..."
-              className="mb-4 w-full border-none bg-transparent text-3xl font-bold tracking-tight text-slate-900 placeholder:text-slate-300 focus:outline-none dark:text-slate-50 dark:placeholder:text-slate-600"
+              className="mb-4 w-full border-none bg-transparent text-3xl font-bold tracking-tight text-foreground placeholder:text-muted-foreground/40 focus:outline-none"
             />
 
-            <div className="mb-6 flex flex-wrap items-center gap-4 border-b border-slate-100 pb-4 text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+            <div className="mb-6 flex flex-wrap items-center gap-4 border-b border-border/60 pb-4 text-xs text-muted-foreground">
               <span>{wordCount} kata</span>
               <span>~{readingTimeMinutes} menit baca</span>
               {doc.course?.name && (
@@ -674,7 +724,7 @@ export function LearningEditorClient({
                   {doc.course.name}
                 </span>
               )}
-              <span className="text-slate-400">Ketik `/` untuk perintah blok</span>
+              <span className="opacity-70">Ketik `/` untuk perintah blok</span>
             </div>
 
             <EditorContent editor={editor} />
@@ -684,74 +734,59 @@ export function LearningEditorClient({
         {/* Metadata & Knowledge Connections Sidebar */}
         {!distractionFree && panelOpen && (
           <aside className="space-y-4">
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Metadata Dokumen
-                </h2>
-                {metaNotice && (
-                  <span className="text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
-                    {metaNotice}
-                  </span>
-                )}
-              </div>
+            <div className="space-y-3 rounded-2xl border border-border bg-card p-4 shadow-xs">
+              <h2 className="text-sm font-semibold text-foreground">Metadata Dokumen</h2>
 
               <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                <label className="text-xs font-medium text-muted-foreground">
                   Tipe Konten
                 </label>
-                <select
+                <Select
                   value={metaType}
-                  onChange={(e) => setMetaType(e.target.value as StudyDocumentType)}
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  onValueChange={(val) => {
+                    if (val) setMetaType(val as StudyDocumentType);
+                  }}
                 >
-                  {DOCUMENT_TYPE_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger className="h-9! w-full text-xs">
+                    <SelectValue>{DOCUMENT_TYPE_MAP[metaType].label}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent>
+                    {DOCUMENT_TYPE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value} className="text-xs">
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                <label className="text-xs font-medium text-muted-foreground">
                   Mata Kuliah
                 </label>
-                <select
+                <CourseSearchCombobox
+                  courses={courses}
                   value={metaCourseId}
-                  onChange={(e) => setMetaCourseId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                >
-                  <option value="">Umum / Tanpa Mata Kuliah</option>
-                  {courses.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.code ? `${c.code} · ` : ""}
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setMetaCourseId}
+                  emptyLabel="Umum / Tanpa Mata Kuliah"
+                  className="w-full"
+                />
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
-                  Folder
-                </label>
-                <select
+                <label className="text-xs font-medium text-muted-foreground">Folder</label>
+                <FolderSearchCombobox
+                  folders={folders}
                   value={metaFolderId}
-                  onChange={(e) => setMetaFolderId(e.target.value)}
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                >
-                  <option value="">Tanpa Folder</option>
-                  {folders.map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
+                  onChange={setMetaFolderId}
+                  emptyLabel="Tanpa Folder"
+                  onCreateFolder={handleInlineCreateFolder}
+                  className="w-full"
+                />
               </div>
 
               <div className="space-y-1">
-                <label className="text-xs font-medium text-slate-600 dark:text-slate-400">
+                <label className="text-xs font-medium text-muted-foreground">
                   Ringkasan Singkat
                 </label>
                 <textarea
@@ -759,25 +794,25 @@ export function LearningEditorClient({
                   value={metaExcerpt}
                   onChange={(e) => setMetaExcerpt(e.target.value)}
                   placeholder="Ringkasan singkat isi dokumen..."
-                  className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                  className="w-full rounded-lg border border-input bg-background p-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                 />
               </div>
 
               <div className="space-y-1.5">
-                <label className="flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400">
+                <label className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
                   <Tag className="h-3.5 w-3.5" /> Tag
                 </label>
                 <div className="flex flex-wrap gap-1">
                   {metaTags.map((tag) => (
                     <span
                       key={tag}
-                      className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-200"
+                      className="inline-flex items-center gap-1 rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground"
                     >
                       #{tag}
                       <button
                         type="button"
                         onClick={() => setMetaTags((prev) => prev.filter((t) => t !== tag))}
-                        className="text-slate-400 hover:text-rose-500"
+                        className="text-muted-foreground hover:text-destructive"
                       >
                         <X className="h-3 w-3" />
                       </button>
@@ -796,31 +831,33 @@ export function LearningEditorClient({
                       }
                     }}
                     placeholder="Tambah tag lalu Enter"
-                    className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+                    className="h-8 flex-1 rounded-lg border border-input bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
                   />
-                  <button
+                  <Button
                     type="button"
+                    variant="outline"
+                    size="icon"
                     onClick={handleAddTag}
-                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs font-medium text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                    className="h-8 w-8 shrink-0"
                   >
                     <Plus className="h-3.5 w-3.5" />
-                  </button>
+                  </Button>
                 </div>
               </div>
 
-              <button
+              <Button
                 type="button"
                 disabled={savingMeta}
                 onClick={handleSaveMetadata}
-                className="w-full rounded-xl bg-indigo-600 py-2 text-xs font-semibold text-white transition hover:bg-indigo-500 disabled:opacity-50"
+                className="w-full rounded-xl text-xs font-semibold"
               >
                 {savingMeta ? "Menyimpan Metadata..." : "Simpan Metadata"}
-              </button>
+              </Button>
             </div>
 
             {/* Linked Glossary Terms */}
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <div className="space-y-3 rounded-2xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
                 <BookOpen className="h-4 w-4 text-indigo-500" />
                 Istilah Terkait ({doc.linkedTerms.length})
               </div>
@@ -830,14 +867,14 @@ export function LearningEditorClient({
                   {doc.linkedTerms.map((term) => (
                     <li
                       key={term.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950"
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
                     >
                       <div className="min-w-0">
-                        <div className="truncate font-medium text-slate-800 dark:text-slate-200">
+                        <div className="truncate font-medium text-foreground">
                           {term.term}
                         </div>
                         {term.shortDefinition && (
-                          <div className="truncate text-[10px] text-slate-400">
+                          <div className="truncate text-[10px] text-muted-foreground">
                             {term.shortDefinition}
                           </div>
                         )}
@@ -846,7 +883,7 @@ export function LearningEditorClient({
                         type="button"
                         disabled={linkingBusy}
                         onClick={() => handleUnlinkTerm(term.id)}
-                        className="text-slate-400 hover:text-rose-500"
+                        className="text-muted-foreground hover:text-destructive"
                         title="Putuskan tautan istilah"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -855,40 +892,32 @@ export function LearningEditorClient({
                   ))}
                 </ul>
               ) : (
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-muted-foreground">
                   Belum ada istilah kamus yang ditautkan ke dokumen ini.
                 </p>
               )}
 
-              {unlinkedTerms.length > 0 && (
-                <div className="flex gap-1.5">
-                  <select
-                    value={selectedTermId}
-                    onChange={(e) => setSelectedTermId(e.target.value)}
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  >
-                    <option value="">Pilih istilah...</option>
-                    {unlinkedTerms.map((t) => (
-                      <option key={t.id} value={t.id}>
-                        {t.term}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!selectedTermId || linkingBusy}
-                    onClick={handleLinkTerm}
-                    className="rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900"
-                  >
-                    Tautkan
-                  </button>
-                </div>
-              )}
+              <KnowledgeLinkCombobox
+                options={unlinkedTerms.map((t) => ({
+                  id: t.id,
+                  label: t.term,
+                  subLabel: t.shortDefinition,
+                }))}
+                triggerLabel="Cari & tautkan istilah..."
+                searchPlaceholder="Cari istilah kamus..."
+                emptyText={
+                  availableTerms.length === 0
+                    ? "Belum ada istilah di Kamus Istilah"
+                    : "Semua istilah sudah ditautkan"
+                }
+                disabled={linkingBusy}
+                onSelect={handleLinkTerm}
+              />
             </div>
 
             {/* Related Documents */}
-            <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-              <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
+            <div className="space-y-3 rounded-2xl border border-border bg-card p-4 shadow-xs">
+              <div className="flex items-center gap-1.5 text-sm font-semibold text-foreground">
                 <Link2 className="h-4 w-4 text-emerald-500" />
                 Dokumen Terkait ({doc.linkedDocuments.length})
               </div>
@@ -898,11 +927,11 @@ export function LearningEditorClient({
                   {doc.linkedDocuments.map((rd) => (
                     <li
                       key={rd.id}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 bg-slate-50 px-2.5 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950"
+                      className="flex items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
                     >
                       <Link
                         href={`/home/kosakata/${rd.id}`}
-                        className="flex min-w-0 items-center gap-1.5 font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                        className="flex min-w-0 items-center gap-1.5 font-medium text-primary hover:underline"
                       >
                         <FileText className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">{rd.title}</span>
@@ -911,7 +940,7 @@ export function LearningEditorClient({
                         type="button"
                         disabled={linkingBusy}
                         onClick={() => handleUnlinkDoc(rd.id)}
-                        className="text-slate-400 hover:text-rose-500"
+                        className="text-muted-foreground hover:text-destructive"
                         title="Putuskan tautan dokumen"
                       >
                         <X className="h-3.5 w-3.5" />
@@ -920,35 +949,27 @@ export function LearningEditorClient({
                   ))}
                 </ul>
               ) : (
-                <p className="text-xs text-slate-400">
+                <p className="text-xs text-muted-foreground">
                   Hubungkan catatan atau ringkasan lain yang saling berkaitan.
                 </p>
               )}
 
-              {unlinkedDocs.length > 0 && (
-                <div className="flex gap-1.5">
-                  <select
-                    value={selectedDocId}
-                    onChange={(e) => setSelectedDocId(e.target.value)}
-                    className="min-w-0 flex-1 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1.5 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
-                  >
-                    <option value="">Pilih dokumen...</option>
-                    {unlinkedDocs.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.title}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!selectedDocId || linkingBusy}
-                    onClick={handleLinkDoc}
-                    className="rounded-lg bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-700 disabled:opacity-40 dark:bg-slate-100 dark:text-slate-900"
-                  >
-                    Hubungkan
-                  </button>
-                </div>
-              )}
+              <KnowledgeLinkCombobox
+                options={unlinkedDocs.map((d) => ({
+                  id: d.id,
+                  label: d.title,
+                  badge: DOCUMENT_TYPE_MAP[d.type].shortLabel,
+                }))}
+                triggerLabel="Cari & hubungkan dokumen..."
+                searchPlaceholder="Cari judul dokumen..."
+                emptyText={
+                  availableDocs.length === 0
+                    ? "Belum ada dokumen lain"
+                    : "Semua dokumen sudah terhubung"
+                }
+                disabled={linkingBusy}
+                onSelect={handleLinkDoc}
+              />
             </div>
           </aside>
         )}
@@ -966,37 +987,37 @@ export function LearningEditorClient({
         }
       />
 
-      {/* Delete Confirmation Modal */}
-      {confirmDeleteOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Hapus Dokumen Ini?
-            </h3>
-            <p className="mt-2 text-sm text-slate-600 dark:text-slate-400">
+      {/* Delete Confirmation Dialog */}
+      <Dialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Hapus Dokumen Ini?</DialogTitle>
+            <DialogDescription>
               Dokumen <strong>{title || "Tanpa Judul"}</strong> akan dihapus permanen.
               Istilah kamus yang pernah ditautkan tidak akan ikut terhapus.
-            </p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteOpen(false)}
-                className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
-              >
-                Batal
-              </button>
-              <button
-                type="button"
-                disabled={deleting}
-                onClick={handleDelete}
-                className="rounded-xl bg-rose-600 px-4 py-2 text-xs font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
-              >
-                {deleting ? "Menghapus..." : "Ya, Hapus Permanen"}
-              </button>
-            </div>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="mt-2 flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setConfirmDeleteOpen(false)}
+            >
+              Batal
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={deleting}
+              onClick={handleDelete}
+            >
+              {deleting ? "Menghapus..." : "Ya, Hapus Permanen"}
+            </Button>
           </div>
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

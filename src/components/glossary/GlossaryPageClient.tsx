@@ -18,8 +18,12 @@ import { GlossaryDetailDialog } from "./GlossaryDetailDialog";
 import { listGlossaryTerms, getGlossaryTerm, getGlossaryUserTags } from "@/actions/glossary";
 import { GlossaryTermDto } from "@/types/glossary";
 import {
+  CourseSearchCombobox,
+  TagSearchCombobox,
+} from "@/components/knowledge/KnowledgeComboboxes";
+import type { SearchableCourse } from "@/lib/focus/context-search";
+import {
   BookA,
-  BookOpen,
   ChevronLeft,
   ChevronRight,
   Filter,
@@ -27,16 +31,16 @@ import {
   RotateCcw,
   Search,
   Sparkles,
-  Tag as TagIcon,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 
 interface GlossaryPageClientProps {
-  courses: Array<{ id: string; name: string; code: string | null }>;
+  courses: SearchableCourse[];
+  embedded?: boolean;
 }
 
-export function GlossaryPageClient({ courses }: GlossaryPageClientProps) {
+export function GlossaryPageClient({ courses, embedded = false }: GlossaryPageClientProps) {
   const [terms, setTerms] = useState<GlossaryTermDto[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [availableTags, setAvailableTags] = useState<string[]>([]);
@@ -184,15 +188,6 @@ export function GlossaryPageClient({ courses }: GlossaryPageClientProps) {
     selectedTag !== "all" ||
     verifiedFilter !== "all";
 
-  // Label pembantu untuk Base UI Select agar menampilkan teks manusia, bukan nilai mentah
-  const selectedCourseLabel =
-    selectedCourseId === "all"
-      ? "Semua Mata Kuliah"
-      : courses.find((c) => c.id === selectedCourseId)?.name || "Mata Kuliah";
-
-  const selectedTagLabel =
-    selectedTag === "all" ? "Semua Tag" : `#${selectedTag}`;
-
   const selectedSortLabel =
     sortBy === "term_asc"
       ? "Istilah (A-Z)"
@@ -211,21 +206,32 @@ export function GlossaryPageClient({ courses }: GlossaryPageClientProps) {
 
   return (
     <div className="space-y-6">
-      {/* Header Halaman */}
+      {/* Header Halaman / Bagian Kamus */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <div className="flex items-center gap-2">
-            <div className="p-2 rounded-lg bg-primary/10 text-primary">
-              <BookA className="w-5 h-5" />
-            </div>
-            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
-              Kosakata Pribadi
-            </h1>
+        {embedded ? (
+          <div>
+            <h2 className="text-base font-semibold text-foreground">
+              Kamus Istilah Pribadi
+            </h2>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Kelola istilah penting dan latih hafalan konsep dengan sistem Leitner.
+            </p>
           </div>
-          <p className="text-xs sm:text-sm text-muted-foreground mt-1">
-            Kamus istilah dan catatan konsep mandiri untuk penguasaan materi perkuliahan.
-          </p>
-        </div>
+        ) : (
+          <div>
+            <div className="flex items-center gap-2">
+              <div className="p-2 rounded-lg bg-primary/10 text-primary">
+                <BookA className="w-5 h-5" />
+              </div>
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-foreground">
+                Kosakata Pribadi
+              </h1>
+            </div>
+            <p className="text-xs sm:text-sm text-muted-foreground mt-1">
+              Kamus istilah dan catatan konsep mandiri untuk penguasaan materi perkuliahan.
+            </p>
+          </div>
+        )}
 
         <Button onClick={handleOpenCreate} size="sm" className="w-full sm:w-auto shadow-xs">
           <Plus className="w-4 h-4 mr-1.5" />
@@ -284,69 +290,28 @@ export function GlossaryPageClient({ courses }: GlossaryPageClientProps) {
             )}
           </div>
 
-          {/* Filter Mata Kuliah */}
-          <div>
-            <Select
-              value={selectedCourseId}
-              onValueChange={(val) => {
-                if (val) {
-                  setSelectedCourseId(val);
-                  setPage(1);
-                }
-              }}
-            >
-              <SelectTrigger className="h-8 text-xs w-full">
-                <SelectValue placeholder="Pilih Mata Kuliah">
-                  <span className="flex items-center gap-1.5 truncate">
-                    <BookOpen className="w-3 h-3 text-muted-foreground shrink-0" />
-                    {selectedCourseLabel}
-                  </span>
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all" className="text-xs">
-                  Semua Mata Kuliah
-                </SelectItem>
-                {courses.map((c) => (
-                  <SelectItem key={c.id} value={c.id} className="text-xs">
-                    {c.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          {/* Filter Mata Kuliah (Searchable) */}
+          <CourseSearchCombobox
+            courses={courses}
+            value={selectedCourseId === "all" ? "" : selectedCourseId}
+            onChange={(courseId) => {
+              setSelectedCourseId(courseId || "all");
+              setPage(1);
+            }}
+            emptyLabel="Semua Mata Kuliah"
+            className="h-8! w-full"
+          />
 
-          {/* Filter Tag */}
-          <div>
-            <Select
-              value={selectedTag}
-              onValueChange={(val) => {
-                if (val) {
-                  setSelectedTag(val);
-                  setPage(1);
-                }
-              }}
-            >
-              <SelectTrigger className="h-8 text-xs w-full">
-                <SelectValue placeholder="Pilih Tag">
-                  <span className="flex items-center gap-1.5 truncate">
-                    <TagIcon className="w-3 h-3 text-muted-foreground shrink-0" />
-                    {selectedTagLabel}
-                  </span>
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all" className="text-xs">
-                  Semua Tag
-                </SelectItem>
-                {availableTags.map((t) => (
-                  <SelectItem key={t} value={t} className="text-xs">
-                    #{t}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          {/* Filter Tag (Searchable) */}
+          <TagSearchCombobox
+            tags={availableTags.map((t) => ({ id: t, name: t }))}
+            value={selectedTag === "all" ? "" : selectedTag}
+            onChange={(tagName) => {
+              setSelectedTag(tagName || "all");
+              setPage(1);
+            }}
+            className="h-8! w-full"
+          />
         </div>
 
         {/* Baris Kedua Filter: Status Verifikasi & Urutan */}

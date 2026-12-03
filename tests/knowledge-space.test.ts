@@ -178,6 +178,11 @@ describe("Knowledge Space - Schema, Security & Wiring Contracts", () => {
     );
     assert.ok(hubSrc.includes("GlossaryPageClient"));
     assert.ok(hubSrc.includes("/home/kosakata/"));
+    assert.ok(hubSrc.includes("CourseSearchCombobox"));
+    assert.ok(hubSrc.includes("FolderSearchCombobox"));
+    assert.ok(hubSrc.includes("TagSearchCombobox"));
+    assert.ok(!hubSrc.includes("Personal Knowledge & Learning Workspace"));
+    assert.ok(!hubSrc.includes("Kamus & Leitner"));
 
     const editorSrc = fs.readFileSync(
       path.join(ROOT, "src/components/knowledge/LearningEditorClient.tsx"),
@@ -187,6 +192,9 @@ describe("Knowledge Space - Schema, Security & Wiring Contracts", () => {
     assert.ok(editorSrc.includes("SlashCommandMenu"));
     assert.ok(editorSrc.includes("EditorToolbar"));
     assert.ok(editorSrc.includes("beforeunload"));
+    assert.ok(editorSrc.includes("CourseSearchCombobox"));
+    assert.ok(editorSrc.includes("FolderSearchCombobox"));
+    assert.ok(editorSrc.includes("KnowledgeLinkCombobox"));
 
     const editorPageSrc = fs.readFileSync(
       path.join(ROOT, "src/app/home/kosakata/[docId]/page.tsx"),

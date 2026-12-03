@@ -15,13 +15,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
-import {
-  Select,
-  SelectTrigger,
-  SelectValue,
-  SelectContent,
-  SelectItem,
-} from "@/components/ui/select";
+import { CourseSearchCombobox } from "@/components/knowledge/KnowledgeComboboxes";
+import type { SearchableCourse } from "@/lib/focus/context-search";
 import { SafeMarkdown } from "./SafeMarkdown";
 import { createGlossaryTerm, updateGlossaryTerm } from "@/actions/glossary";
 import { GlossaryTermDto } from "@/types/glossary";
@@ -40,7 +35,7 @@ interface GlossaryFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   termToEdit?: GlossaryTermDto | null;
-  courses: Array<{ id: string; name: string; code: string | null }>;
+  courses: SearchableCourse[];
   onSuccess: (savedTerm: GlossaryTermDto) => void;
   onSelectExisting?: (existingId: string) => void;
 }
@@ -219,11 +214,6 @@ export function GlossaryFormDialog({
     }
   };
 
-  const selectedCourseName =
-    courseId === "none"
-      ? "-- Tanpa Mata Kuliah --"
-      : courses.find((c) => c.id === courseId)?.name || "Pilih Mata Kuliah";
-
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
@@ -370,32 +360,16 @@ export function GlossaryFormDialog({
                   </p>
                 </div>
 
-                {/* Mata Kuliah */}
+                {/* Mata Kuliah (Searchable) */}
                 <div className="space-y-1">
                   <Label className="text-xs font-medium">Mata Kuliah Terkait</Label>
-                  <Select
-                    value={courseId}
-                    onValueChange={(val) => {
-                      if (val) setCourseId(val);
-                    }}
-                    disabled={isSubmitting}
-                  >
-                    <SelectTrigger className="h-8 text-xs w-full">
-                      <SelectValue placeholder="Pilih Mata Kuliah">
-                        {selectedCourseName}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none" className="text-xs">
-                        -- Tanpa Mata Kuliah --
-                      </SelectItem>
-                      {courses.map((c) => (
-                        <SelectItem key={c.id} value={c.id} className="text-xs">
-                          {c.name} {c.code ? `(${c.code})` : ""}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
+                  <CourseSearchCombobox
+                    courses={courses}
+                    value={courseId === "none" ? "" : courseId}
+                    onChange={(nextId) => setCourseId(nextId || "none")}
+                    emptyLabel="-- Tanpa Mata Kuliah --"
+                    className="h-8! w-full"
+                  />
                 </div>
 
                 {/* Tags */}

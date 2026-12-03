@@ -38,7 +38,7 @@ export default async function StudyDocumentEditorPage({ params }: PageProps) {
       where: {
         ...visibleCoursesWhere(session, { includeArchived: false }),
       },
-      select: { id: true, name: true, code: true },
+      select: { id: true, name: true, code: true, kind: true },
       orderBy: { name: "asc" },
     }),
     getUserFoldersAndTags(userId),
@@ -46,7 +46,7 @@ export default async function StudyDocumentEditorPage({ params }: PageProps) {
       where: { userId, archivedAt: null },
       select: { id: true, term: true, shortDefinition: true },
       orderBy: { term: "asc" },
-      take: 100,
+      take: 250,
     }),
     prisma.studyDocument.findMany({
       where: {
@@ -56,7 +56,7 @@ export default async function StudyDocumentEditorPage({ params }: PageProps) {
       },
       select: { id: true, title: true, type: true },
       orderBy: { updatedAt: "desc" },
-      take: 50,
+      take: 200,
     }),
   ]);
 
