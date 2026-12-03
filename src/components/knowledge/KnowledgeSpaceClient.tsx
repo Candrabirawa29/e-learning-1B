@@ -105,6 +105,7 @@ export function KnowledgeSpaceClient({
 
   const [createMenuOpen, setCreateMenuOpen] = useState(false);
   const [creatingType, setCreatingType] = useState<StudyDocumentType | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Folder manager modal
   const [folderModalOpen, setFolderModalOpen] = useState(false);
@@ -165,18 +166,26 @@ export function KnowledgeSpaceClient({
   }, [activeTab, search, courseFilter, folderFilter, tagFilter, sortBy, refreshWorkspace]);
 
   const handleCreateDocument = async (type: StudyDocumentType) => {
+    setActionError(null);
     setCreatingType(type);
-    const meta = DOCUMENT_TYPE_MAP[type];
-    const res = await createStudyDocumentAction({
-      title: meta.defaultTitle,
-      type,
-      courseId: courseFilter || null,
-      folderId: folderFilter || null,
-    });
-    setCreatingType(null);
-    setCreateMenuOpen(false);
-    if (res.success && res.documentId) {
-      router.push(`/home/kosakata/${res.documentId}`);
+    try {
+      const meta = DOCUMENT_TYPE_MAP[type];
+      const res = await createStudyDocumentAction({
+        title: meta.defaultTitle,
+        type,
+        courseId: courseFilter || null,
+        folderId: folderFilter || null,
+      });
+      setCreateMenuOpen(false);
+      if (res.success && res.documentId) {
+        router.push(`/home/kosakata/${res.documentId}`);
+      } else {
+        setActionError(res.error || "Gagal membuat dokumen baru.");
+      }
+    } catch {
+      setActionError("Terjadi kesalahan saat membuat dokumen baru.");
+    } finally {
+      setCreatingType(null);
     }
   };
 
@@ -305,6 +314,20 @@ export function KnowledgeSpaceClient({
           )}
         </div>
       </div>
+
+      {/* Error Notice */}
+      {actionError && (
+        <div className="flex items-center justify-between rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs font-medium text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            className="rounded p-0.5 hover:bg-rose-100 dark:hover:bg-rose-900/50"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Overview Stats */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">

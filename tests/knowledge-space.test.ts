@@ -187,5 +187,14 @@ describe("Knowledge Space - Schema, Security & Wiring Contracts", () => {
     assert.ok(editorSrc.includes("SlashCommandMenu"));
     assert.ok(editorSrc.includes("EditorToolbar"));
     assert.ok(editorSrc.includes("beforeunload"));
+
+    const editorPageSrc = fs.readFileSync(
+      path.join(ROOT, "src/app/home/kosakata/[docId]/page.tsx"),
+      "utf8"
+    );
+    assert.ok(
+      editorPageSrc.includes("getOwnedStudyDocumentDetail(userId, docId"),
+      "Urutan argumen getOwnedStudyDocumentDetail harus (userId, docId) agar tidak memicu 404"
+    );
   });
 });

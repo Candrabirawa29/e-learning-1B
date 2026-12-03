@@ -26,7 +26,9 @@ export default async function StudyDocumentEditorPage({ params }: PageProps) {
   const session = await requireUser();
   const userId = session.user!.id;
 
-  const doc = await getOwnedStudyDocumentDetail(docId, userId);
+  const doc = await getOwnedStudyDocumentDetail(userId, docId, {
+    touchAccess: true,
+  });
   if (!doc) {
     notFound();
   }
