@@ -212,7 +212,11 @@ export function FocusHistoryTable({ courses, tasks = [] }: FocusHistoryTableProp
         }
       }
 
-      await updateFocusSessionHistoryAction(editingItem.id, payload);
+      const res = await updateFocusSessionHistoryAction(editingItem.id, payload);
+      if (res && !res.success) {
+        toast.error(res.error || "Gagal memperbarui sesi");
+        return;
+      }
       toast.success("Riwayat sesi berhasil diperbarui!");
       setEditingItem(null);
       fetchHistory();
@@ -225,7 +229,11 @@ export function FocusHistoryTable({ courses, tasks = [] }: FocusHistoryTableProp
 
   const handleDelete = async (id: string) => {
     try {
-      await deleteFocusSessionAction(id);
+      const res = await deleteFocusSessionAction(id);
+      if (res && !res.success) {
+        toast.error(res.error || "Gagal menghapus sesi");
+        return;
+      }
       toast.success("Sesi berhasil dihapus dari riwayat");
       fetchHistory();
     } catch (err: unknown) {

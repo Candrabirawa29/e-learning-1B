@@ -1,7 +1,7 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { requireUser, assertCanMutate } from "@/lib/auth/session";
+import { requireUser, assertCanMutate, type CurrentUserSession } from "@/lib/auth/session";
 import { FocusMode, FocusSessionStatus, Prisma, StudyPreference, AiPersonaMode } from "@prisma/client";
 import {
   AiPartnerConfigSchema,
@@ -27,6 +27,89 @@ import {
 } from "@/lib/focus/session-logic";
 import { wibDayKey } from "@/lib/datetime";
 import { wibLocal } from "@/lib/analytics/study-queries";
+import { logSystemError } from "@/lib/activity";
+import {
+  formatFriendlyServerError,
+  isNextRedirectOrNotFoundError,
+  isTransientDatabaseError,
+} from "@/lib/error-handling";
+
+export type FocusMutationErrorCode =
+  | "SESSION_INACTIVE"
+  | "ALREADY_ACTIVE"
+  | "DB_UNAVAILABLE"
+  | "VALIDATION"
+  | "ACTION_ERROR";
+
+function safeRevalidateFocusPaths(includeAnalytics = false) {
+  try {
+    revalidatePath("/home/focus");
+    if (includeAnalytics) {
+      revalidatePath("/home/study-analytics");
+    }
+  } catch {
+    // Ignore cache revalidation failure outside request lifecycle
+  }
+}
+
+class FocusBusinessError extends Error {
+  code: FocusMutationErrorCode;
+  constructor(message: string, code: FocusMutationErrorCode = "ACTION_ERROR") {
+    super(message);
+    this.name = "FocusBusinessError";
+    this.code = code;
+  }
+}
+
+/**
+ * Menjalankan mutasi Server Action Ruang Fokus secara aman:
+ * - Menangkap error DB/validasi/state agar tidak disanitasi Next.js menjadi `Minified React error #441`
+ * - Mencatat kegagalan ke ActivityLog (`SYSTEM_ERROR`) untuk dipantau Admin
+ */
+async function runSafeFocusMutation<T extends Record<string, unknown>>(
+  source: string,
+  fallbackError: string,
+  entityId: string | null,
+  fn: (userId: string, session: CurrentUserSession) => Promise<T>
+): Promise<({ success: true } & T) | { success: false; error: string; code: FocusMutationErrorCode }> {
+  let actorId: string | null = null;
+  try {
+    const session = await requireUser();
+    actorId = session.user!.id;
+    assertCanMutate(session);
+    const data = await fn(actorId, session);
+    return { success: true, ...data };
+  } catch (err: unknown) {
+    if (isNextRedirectOrNotFoundError(err)) {
+      throw err;
+    }
+
+    const code: FocusMutationErrorCode =
+      err instanceof FocusBusinessError
+        ? err.code
+        : err instanceof z.ZodError
+          ? "VALIDATION"
+          : isTransientDatabaseError(err)
+            ? "DB_UNAVAILABLE"
+            : "ACTION_ERROR";
+
+    const friendly =
+      err instanceof z.ZodError
+        ? err.issues[0]?.message || fallbackError
+        : formatFriendlyServerError(err, fallbackError);
+
+    await logSystemError({
+      actorId,
+      source,
+      message: friendly,
+      error: err,
+      entityId,
+      metadata: { code },
+    });
+
+    return { success: false, error: friendly, code };
+  }
+}
 
 function getSessionVersion(session: { updatedAt: Date }): number {
   return session.updatedAt.getTime();
@@ -201,25 +284,30 @@ export async function getActiveFocusSessionAction(): Promise<ActiveFocusSessionD
  * Endpoint hanya menerima sesi milik user dan berstatus RUNNING.
  */
 export async function heartbeatFocusSessionAction(sessionId: string) {
-  const session = await requireUser();
-  const userId = session.user!.id;
+  try {
+    const session = await requireUser();
+    const userId = session.user!.id;
 
-  const target = await prisma.focusSession.findFirst({
-    where: {
-      id: sessionId,
-      userId,
-      status: FocusSessionStatus.RUNNING,
-    },
-  });
+    const target = await prisma.focusSession.findFirst({
+      where: {
+        id: sessionId,
+        userId,
+        status: FocusSessionStatus.RUNNING,
+      },
+    });
 
-  if (!target) return { success: false };
+    if (!target) return { success: false };
 
-  await prisma.focusSession.update({
-    where: { id: sessionId },
-    data: { lastSeenAt: new Date() },
-  });
+    await prisma.focusSession.update({
+      where: { id: sessionId },
+      data: { lastSeenAt: new Date() },
+    });
 
-  return { success: true };
+    return { success: true };
+  } catch (err: unknown) {
+    if (isNextRedirectOrNotFoundError(err)) throw err;
+    return { success: false };
+  }
 }
 
 const StartFocusSchema = z.object({
@@ -237,90 +325,93 @@ const StartFocusSchema = z.object({
  * Menyimpan konteks terakhir ke StudyPreference.
  */
 export async function startFocusSessionAction(rawInput: z.infer<typeof StartFocusSchema>) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:startSession",
+    "Gagal memulai sesi fokus.",
+    null,
+    async (userId) => {
+      const input = StartFocusSchema.parse(rawInput);
 
-  const input = StartFocusSchema.parse(rawInput);
+      // 1. Cek idempotensi: jika clientSessionId sudah ada untuk user ini, kembalikan sesi tersebut
+      const existing = await prisma.focusSession.findUnique({
+        where: {
+          userId_clientSessionId: {
+            userId,
+            clientSessionId: input.clientSessionId,
+          },
+        },
+        include: {
+          course: { select: { id: true, name: true, code: true } },
+          task: { select: { id: true, title: true } },
+        },
+      });
 
-  // 1. Cek idempotensi: jika clientSessionId sudah ada untuk user ini, kembalikan sesi tersebut
-  const existing = await prisma.focusSession.findUnique({
-    where: {
-      userId_clientSessionId: {
-        userId,
-        clientSessionId: input.clientSessionId,
-      },
-    },
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      task: { select: { id: true, title: true } },
-    },
-  });
+      if (existing) {
+        const version = getSessionVersion(existing);
+        return {
+          version,
+          session: serializeActiveSession(existing, version),
+        };
+      }
 
-  if (existing) {
-    const version = getSessionVersion(existing);
-    return {
-      success: true,
-      version,
-      session: serializeActiveSession(existing, version),
-    };
-  }
+      // 2. Jalankan cleanup sesi lama yang mungkin menggantung
+      const currentActive = await autoCleanupStaleSession(userId);
+      if (currentActive) {
+        throw new FocusBusinessError(
+          "Anda masih memiliki sesi fokus aktif. Menyinkronkan sesi aktif...",
+          "ALREADY_ACTIVE"
+        );
+      }
 
-  // 2. Jalankan cleanup sesi lama yang mungkin menggantung
-  const currentActive = await autoCleanupStaleSession(userId);
-  if (currentActive) {
-    throw new Error("Anda masih memiliki sesi fokus aktif. Selesaikan atau buang sesi tersebut terlebih dahulu.");
-  }
+      // 3. Buat sesi baru
+      const now = new Date();
+      const created = await prisma.focusSession.create({
+        data: {
+          userId,
+          clientSessionId: input.clientSessionId,
+          mode: input.mode,
+          plannedSec: input.plannedSec,
+          initialPlannedSec: input.plannedSec,
+          startedAt: now,
+          lastResumedAt: now,
+          lastSeenAt: now,
+          accumulatedSec: 0,
+          status: FocusSessionStatus.RUNNING,
+          courseId: input.courseId || null,
+          taskId: input.taskId || null,
+          note: input.note?.trim() || null,
+        },
+        include: {
+          course: { select: { id: true, name: true, code: true } },
+          task: { select: { id: true, title: true } },
+        },
+      });
 
-  // 3. Buat sesi baru
-  const now = new Date();
-  const created = await prisma.focusSession.create({
-    data: {
-      userId,
-      clientSessionId: input.clientSessionId,
-      mode: input.mode,
-      plannedSec: input.plannedSec,
-      initialPlannedSec: input.plannedSec,
-      startedAt: now,
-      lastResumedAt: now,
-      lastSeenAt: now,
-      accumulatedSec: 0,
-      status: FocusSessionStatus.RUNNING,
-      courseId: input.courseId || null,
-      taskId: input.taskId || null,
-      note: input.note?.trim() || null,
-    },
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      task: { select: { id: true, title: true } },
-    },
-  });
+      // Simpan konteks terakhir ke StudyPreference
+      await prisma.studyPreference.upsert({
+        where: { userId },
+        create: {
+          userId,
+          lastCourseId: input.courseId || null,
+          lastTaskId: input.taskId || null,
+          lastMode: input.mode,
+        },
+        update: {
+          lastCourseId: input.courseId || null,
+          lastTaskId: input.taskId || null,
+          lastMode: input.mode,
+        },
+      });
 
-  // Simpan konteks terakhir ke StudyPreference
-  await prisma.studyPreference.upsert({
-    where: { userId },
-    create: {
-      userId,
-      lastCourseId: input.courseId || null,
-      lastTaskId: input.taskId || null,
-      lastMode: input.mode,
-    },
-    update: {
-      lastCourseId: input.courseId || null,
-      lastTaskId: input.taskId || null,
-      lastMode: input.mode,
-    },
-  });
+      safeRevalidateFocusPaths(true);
 
-  revalidatePath("/home/focus");
-  revalidatePath("/home/study-analytics");
-
-  const version = getSessionVersion(created);
-  return {
-    success: true,
-    version,
-    session: serializeActiveSession(created, version),
-  };
+      const version = getSessionVersion(created);
+      return {
+        version,
+        session: serializeActiveSession(created, version),
+      };
+    }
+  );
 }
 
 /**
@@ -328,106 +419,125 @@ export async function startFocusSessionAction(rawInput: z.infer<typeof StartFocu
  * Menghitung akumulasi detik dan mengosongkan lastResumedAt agar jeda tidak dihitung.
  */
 export async function pauseFocusSessionAction(sessionId: string) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:pauseSession",
+    "Gagal menjeda sesi fokus.",
+    sessionId,
+    async (userId) => {
+      const target = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+      });
 
-  const target = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-  });
+      if (!target || target.userId !== userId) {
+        throw new FocusBusinessError(
+          "Sesi tidak ditemukan atau sudah berakhir.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (!target || target.userId !== userId) {
-    throw new Error("Sesi tidak ditemukan atau bukan milik Anda.");
-  }
+      if (target.status !== FocusSessionStatus.RUNNING) {
+        throw new FocusBusinessError(
+          "Sesi sudah tidak berjalan.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (target.status !== FocusSessionStatus.RUNNING) {
-    throw new Error("Hanya sesi yang sedang berjalan yang dapat dijeda.");
-  }
+      const now = new Date();
+      const evaluation = resolveFocusSessionProgress(
+        {
+          mode: target.mode,
+          plannedSec: target.plannedSec,
+          startedAt: target.startedAt,
+          lastResumedAt: target.lastResumedAt,
+          accumulatedSec: target.accumulatedSec,
+          lastSeenAt: target.lastSeenAt,
+          status: target.status,
+          updatedAt: target.updatedAt,
+        },
+        now
+      );
 
-  const now = new Date();
-  const evaluation = resolveFocusSessionProgress(
-    {
-      mode: target.mode,
-      plannedSec: target.plannedSec,
-      startedAt: target.startedAt,
-      lastResumedAt: target.lastResumedAt,
-      accumulatedSec: target.accumulatedSec,
-      lastSeenAt: target.lastSeenAt,
-      status: target.status,
-      updatedAt: target.updatedAt,
-    },
-    now
+      const updated = await prisma.focusSession.update({
+        where: { id: sessionId },
+        data: {
+          accumulatedSec: evaluation.focusSec,
+          lastResumedAt: null,
+          lastSeenAt: now,
+          status: FocusSessionStatus.PAUSED,
+        },
+        include: {
+          course: { select: { id: true, name: true, code: true } },
+          task: { select: { id: true, title: true } },
+        },
+      });
+
+      const version = getSessionVersion(updated);
+      safeRevalidateFocusPaths(false);
+      return {
+        version,
+        accumulatedSec: updated.accumulatedSec,
+        session: serializeActiveSession(updated, version),
+      };
+    }
   );
-
-  const updated = await prisma.focusSession.update({
-    where: { id: sessionId },
-    data: {
-      accumulatedSec: evaluation.focusSec,
-      lastResumedAt: null,
-      lastSeenAt: now,
-      status: FocusSessionStatus.PAUSED,
-    },
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      task: { select: { id: true, title: true } },
-    },
-  });
-
-  const version = getSessionVersion(updated);
-  revalidatePath("/home/focus");
-  return {
-    success: true,
-    version,
-    accumulatedSec: updated.accumulatedSec,
-    session: serializeActiveSession(updated, version),
-  };
 }
 
 /**
  * Melanjutkan sesi fokus yang dijeda (RESUME).
  */
 export async function resumeFocusSessionAction(sessionId: string) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:resumeSession",
+    "Gagal melanjutkan sesi fokus.",
+    sessionId,
+    async (userId) => {
+      const target = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+      });
 
-  const target = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-  });
+      if (!target || target.userId !== userId) {
+        throw new FocusBusinessError(
+          "Sesi tidak ditemukan atau sudah berakhir.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (!target || target.userId !== userId) {
-    throw new Error("Sesi tidak ditemukan atau bukan milik Anda.");
-  }
+      if (target.status !== FocusSessionStatus.PAUSED) {
+        throw new FocusBusinessError(
+          "Sesi tidak dalam status jeda.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (target.status !== FocusSessionStatus.PAUSED) {
-    throw new Error("Hanya sesi yang sedang dijeda yang dapat dilanjutkan.");
-  }
+      if (target.accumulatedSec >= MAX_SESSION_SEC) {
+        throw new FocusBusinessError(
+          "Sesi telah mencapai batas maksimum 4 jam.",
+          "ACTION_ERROR"
+        );
+      }
 
-  if (target.accumulatedSec >= MAX_SESSION_SEC) {
-    throw new Error("Sesi telah mencapai batas maksimum 4 jam.");
-  }
+      const now = new Date();
+      const updated = await prisma.focusSession.update({
+        where: { id: sessionId },
+        data: {
+          lastResumedAt: now,
+          lastSeenAt: now,
+          status: FocusSessionStatus.RUNNING,
+        },
+        include: {
+          course: { select: { id: true, name: true, code: true } },
+          task: { select: { id: true, title: true } },
+        },
+      });
 
-  const now = new Date();
-  const updated = await prisma.focusSession.update({
-    where: { id: sessionId },
-    data: {
-      lastResumedAt: now,
-      lastSeenAt: now,
-      status: FocusSessionStatus.RUNNING,
-    },
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      task: { select: { id: true, title: true } },
-    },
-  });
-
-  const version = getSessionVersion(updated);
-  revalidatePath("/home/focus");
-  return {
-    success: true,
-    version,
-    session: serializeActiveSession(updated, version),
-  };
+      const version = getSessionVersion(updated);
+      safeRevalidateFocusPaths(false);
+      return {
+        version,
+        session: serializeActiveSession(updated, version),
+      };
+    }
+  );
 }
 
 /**
@@ -438,86 +548,91 @@ export async function resumeFocusSessionAction(sessionId: string) {
  * - focusSec < 60 = Dihapus (tidak disimpan, return DISCARDED)
  */
 export async function endFocusSessionAction(sessionId: string, note?: string | null) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:endSession",
+    "Gagal mengakhiri sesi fokus.",
+    sessionId,
+    async (userId) => {
+      const target = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+      });
 
-  const target = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-  });
+      if (!target || target.userId !== userId) {
+        throw new FocusBusinessError(
+          "Sesi tidak ditemukan atau sudah berakhir.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (!target || target.userId !== userId) {
-    throw new Error("Sesi tidak ditemukan atau bukan milik Anda.");
-  }
+      if (
+        target.status !== FocusSessionStatus.RUNNING &&
+        target.status !== FocusSessionStatus.PAUSED
+      ) {
+        throw new FocusBusinessError(
+          "Sesi sudah tercatat selesai sebelumnya.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (
-    target.status !== FocusSessionStatus.RUNNING &&
-    target.status !== FocusSessionStatus.PAUSED
-  ) {
-    throw new Error("Sesi sudah tidak aktif.");
-  }
+      const now = new Date();
+      const evaluation = resolveFocusSessionProgress(
+        {
+          mode: target.mode,
+          plannedSec: target.plannedSec,
+          initialPlannedSec: target.initialPlannedSec,
+          startedAt: target.startedAt,
+          lastResumedAt: target.lastResumedAt,
+          accumulatedSec: target.accumulatedSec,
+          lastSeenAt: target.lastSeenAt,
+          status: target.status,
+          updatedAt: target.updatedAt,
+        },
+        now
+      );
 
-  const now = new Date();
-  const evaluation = resolveFocusSessionProgress(
-    {
-      mode: target.mode,
-      plannedSec: target.plannedSec,
-      initialPlannedSec: target.initialPlannedSec,
-      startedAt: target.startedAt,
-      lastResumedAt: target.lastResumedAt,
-      accumulatedSec: target.accumulatedSec,
-      lastSeenAt: target.lastSeenAt,
-      status: target.status,
-      updatedAt: target.updatedAt,
-    },
-    now
+      const focusSec = evaluation.focusSec;
+      const status = deriveStatus(focusSec, target.plannedSec, target.mode, target.initialPlannedSec);
+
+      if (!status) {
+        // Kurang dari 60 detik: tidak disimpan (dihapus dari DB)
+        await prisma.focusSession.delete({ where: { id: sessionId } });
+        safeRevalidateFocusPaths(true);
+        return {
+          action: "DISCARDED" as const,
+          message: "Terlalu singkat, tidak dicatat",
+          focusSec,
+          status: null,
+        };
+      }
+
+      const updated = await prisma.focusSession.update({
+        where: { id: sessionId },
+        data: {
+          accumulatedSec: focusSec,
+          lastResumedAt: null,
+          lastSeenAt: now,
+          endedAt: now,
+          status,
+          note: note !== undefined ? note?.slice(0, 500) : target.note,
+        },
+        include: {
+          course: { select: { id: true, name: true, code: true } },
+          task: { select: { id: true, title: true } },
+        },
+      });
+
+      const version = getSessionVersion(updated);
+      safeRevalidateFocusPaths(true);
+
+      return {
+        version,
+        action: "SAVED" as const,
+        status,
+        accumulatedSec: updated.accumulatedSec,
+        session: serializeActiveSession(updated, version),
+      };
+    }
   );
-
-  const focusSec = evaluation.focusSec;
-  const status = deriveStatus(focusSec, target.plannedSec, target.mode, target.initialPlannedSec);
-
-  if (!status) {
-    // Kurang dari 60 detik: tidak disimpan (dihapus dari DB)
-    await prisma.focusSession.delete({ where: { id: sessionId } });
-    revalidatePath("/home/focus");
-    revalidatePath("/home/study-analytics");
-    return {
-      success: true,
-      action: "DISCARDED" as const,
-      message: "Terlalu singkat, tidak dicatat",
-      focusSec,
-      status: null,
-    };
-  }
-
-  const updated = await prisma.focusSession.update({
-    where: { id: sessionId },
-    data: {
-      accumulatedSec: focusSec,
-      lastResumedAt: null,
-      lastSeenAt: now,
-      endedAt: now,
-      status,
-      note: note !== undefined ? note?.slice(0, 500) : target.note,
-    },
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      task: { select: { id: true, title: true } },
-    },
-  });
-
-  const version = getSessionVersion(updated);
-  revalidatePath("/home/focus");
-  revalidatePath("/home/study-analytics");
-
-  return {
-    success: true,
-    version,
-    action: "SAVED" as const,
-    status,
-    accumulatedSec: updated.accumulatedSec,
-    session: serializeActiveSession(updated, version),
-  };
 }
 
 /**
@@ -535,26 +650,30 @@ export async function stopEarlyFocusSessionAction(sessionId: string, note?: stri
  * "Buang sesi": Menghapus baris dari database, tidak masuk statistik.
  */
 export async function discardFocusSessionAction(sessionId: string) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:discardSession",
+    "Gagal membuang sesi fokus.",
+    sessionId,
+    async (userId) => {
+      const target = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+      });
 
-  const target = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-  });
+      if (!target || target.userId !== userId) {
+        throw new FocusBusinessError(
+          "Sesi tidak ditemukan atau sudah dihapus.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (!target || target.userId !== userId) {
-    throw new Error("Sesi tidak ditemukan atau bukan milik Anda.");
-  }
+      await prisma.focusSession.delete({
+        where: { id: sessionId },
+      });
 
-  await prisma.focusSession.delete({
-    where: { id: sessionId },
-  });
-
-  revalidatePath("/home/focus");
-  revalidatePath("/home/study-analytics");
-
-  return { success: true, action: "DISCARDED" as const };
+      safeRevalidateFocusPaths(true);
+      return { action: "DISCARDED" as const };
+    }
+  );
 }
 
 /**
@@ -569,61 +688,66 @@ export async function updateActiveSessionContextAction(
     mode?: FocusMode;
   }
 ) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:updateContext",
+    "Gagal memperbarui konteks sesi.",
+    sessionId,
+    async (userId) => {
+      const target = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+      });
 
-  const target = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-  });
+      if (!target || target.userId !== userId) {
+        throw new FocusBusinessError(
+          "Sesi tidak ditemukan atau sudah berakhir.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (!target || target.userId !== userId) {
-    throw new Error("Sesi tidak ditemukan atau bukan milik Anda.");
-  }
+      const updateData: {
+        courseId?: string | null;
+        taskId?: string | null;
+        mode?: FocusMode;
+      } = {};
 
-  const updateData: {
-    courseId?: string | null;
-    taskId?: string | null;
-    mode?: FocusMode;
-  } = {};
+      if (data.courseId !== undefined) updateData.courseId = data.courseId;
+      if (data.taskId !== undefined) updateData.taskId = data.taskId;
+      if (data.mode !== undefined) updateData.mode = data.mode;
 
-  if (data.courseId !== undefined) updateData.courseId = data.courseId;
-  if (data.taskId !== undefined) updateData.taskId = data.taskId;
-  if (data.mode !== undefined) updateData.mode = data.mode;
+      const updated = await prisma.focusSession.update({
+        where: { id: sessionId },
+        data: updateData,
+        include: {
+          course: { select: { id: true, name: true, code: true } },
+          task: { select: { id: true, title: true } },
+        },
+      });
 
-  const updated = await prisma.focusSession.update({
-    where: { id: sessionId },
-    data: updateData,
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      task: { select: { id: true, title: true } },
-    },
-  });
+      // Simpan juga ke preferensi pengguna untuk sesi berikutnya
+      await prisma.studyPreference.upsert({
+        where: { userId },
+        create: {
+          userId,
+          lastCourseId: data.courseId ?? null,
+          lastTaskId: data.taskId ?? null,
+          lastMode: data.mode ?? target.mode,
+        },
+        update: {
+          ...(data.courseId !== undefined ? { lastCourseId: data.courseId } : {}),
+          ...(data.taskId !== undefined ? { lastTaskId: data.taskId } : {}),
+          ...(data.mode !== undefined ? { lastMode: data.mode } : {}),
+        },
+      });
 
-  // Simpan juga ke preferensi pengguna untuk sesi berikutnya
-  await prisma.studyPreference.upsert({
-    where: { userId },
-    create: {
-      userId,
-      lastCourseId: data.courseId ?? null,
-      lastTaskId: data.taskId ?? null,
-      lastMode: data.mode ?? target.mode,
-    },
-    update: {
-      ...(data.courseId !== undefined ? { lastCourseId: data.courseId } : {}),
-      ...(data.taskId !== undefined ? { lastTaskId: data.taskId } : {}),
-      ...(data.mode !== undefined ? { lastMode: data.mode } : {}),
-    },
-  });
+      const version = getSessionVersion(updated);
+      safeRevalidateFocusPaths(false);
 
-  const version = getSessionVersion(updated);
-  revalidatePath("/home/focus");
-
-  return {
-    success: true,
-    version,
-    session: serializeActiveSession(updated, version),
-  };
+      return {
+        version,
+        session: serializeActiveSession(updated, version),
+      };
+    }
+  );
 }
 
 /**
@@ -632,89 +756,99 @@ export async function updateActiveSessionContextAction(
  * dan waktu dihitung lagi dari saat tombol ditekan.
  */
 export async function extendFocusSessionAction(sessionId: string) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:extendSession",
+    "Gagal memperpanjang sesi fokus.",
+    sessionId,
+    async (userId) => {
+      const target = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+      });
 
-  const target = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-  });
+      if (!target || target.userId !== userId) {
+        throw new FocusBusinessError(
+          "Sesi tidak ditemukan atau sudah berakhir.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (!target || target.userId !== userId) {
-    throw new Error("Sesi tidak ditemukan atau bukan milik Anda.");
-  }
+      if (
+        target.status !== FocusSessionStatus.RUNNING &&
+        target.status !== FocusSessionStatus.PAUSED
+      ) {
+        throw new FocusBusinessError(
+          "Sesi sudah selesai, tidak dapat diperpanjang.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (
-    target.status !== FocusSessionStatus.RUNNING &&
-    target.status !== FocusSessionStatus.PAUSED
-  ) {
-    throw new Error("Hanya sesi aktif yang dapat diperpanjang.");
-  }
+      const now = new Date();
+      const planResult = planFocusExtension(
+        {
+          mode: target.mode,
+          plannedSec: target.plannedSec,
+          initialPlannedSec: target.initialPlannedSec,
+          startedAt: target.startedAt,
+          lastResumedAt: target.lastResumedAt,
+          accumulatedSec: target.accumulatedSec,
+          lastSeenAt: target.lastSeenAt,
+          status: target.status,
+          updatedAt: target.updatedAt,
+        },
+        now,
+        EXTENSION_STEP_SEC
+      );
 
-  const now = new Date();
-  const planResult = planFocusExtension(
-    {
-      mode: target.mode,
-      plannedSec: target.plannedSec,
-      initialPlannedSec: target.initialPlannedSec,
-      startedAt: target.startedAt,
-      lastResumedAt: target.lastResumedAt,
-      accumulatedSec: target.accumulatedSec,
-      lastSeenAt: target.lastSeenAt,
-      status: target.status,
-      updatedAt: target.updatedAt,
-    },
-    now,
-    EXTENSION_STEP_SEC
+      if (!planResult.ok) {
+        throw new FocusBusinessError(planResult.message, "ACTION_ERROR");
+      }
+
+      // Atomic update: lindungi dari double-extend / spam konkuren dengan mencocokkan target.plannedSec
+      const updateResult = await prisma.focusSession.updateMany({
+        where: {
+          id: sessionId,
+          userId,
+          plannedSec: target.plannedSec,
+          status: { in: [FocusSessionStatus.RUNNING, FocusSessionStatus.PAUSED] },
+        },
+        data: {
+          plannedSec: planResult.newPlannedSec,
+          initialPlannedSec: planResult.newInitialPlannedSec,
+          accumulatedSec: planResult.newAccumulatedSec,
+          lastResumedAt: planResult.newLastResumedAt,
+          lastSeenAt: now,
+          status: FocusSessionStatus.RUNNING,
+        },
+      });
+
+      if (updateResult.count === 0) {
+        throw new FocusBusinessError(
+          "Sesi telah diperbarui oleh aksi lain atau target sudah berubah.",
+          "SESSION_INACTIVE"
+        );
+      }
+
+      const updated = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+        include: {
+          course: { select: { id: true, name: true, code: true } },
+          task: { select: { id: true, title: true } },
+        },
+      });
+
+      if (!updated) {
+        throw new FocusBusinessError("Sesi tidak ditemukan.", "SESSION_INACTIVE");
+      }
+
+      const version = getSessionVersion(updated);
+      safeRevalidateFocusPaths(true);
+
+      return {
+        version,
+        session: serializeActiveSession(updated, version),
+      };
+    }
   );
-
-  if (!planResult.ok) {
-    throw new Error(planResult.message);
-  }
-
-  // Atomic update: lindungi dari double-extend / spam konkuren dengan mencocokkan target.plannedSec
-  const updateResult = await prisma.focusSession.updateMany({
-    where: {
-      id: sessionId,
-      userId,
-      plannedSec: target.plannedSec,
-      status: { in: [FocusSessionStatus.RUNNING, FocusSessionStatus.PAUSED] },
-    },
-    data: {
-      plannedSec: planResult.newPlannedSec,
-      initialPlannedSec: planResult.newInitialPlannedSec,
-      accumulatedSec: planResult.newAccumulatedSec,
-      lastResumedAt: planResult.newLastResumedAt,
-      lastSeenAt: now,
-      status: FocusSessionStatus.RUNNING,
-    },
-  });
-
-  if (updateResult.count === 0) {
-    throw new Error("Sesi telah diperbarui oleh aksi lain atau target sudah berubah.");
-  }
-
-  const updated = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      task: { select: { id: true, title: true } },
-    },
-  });
-
-  if (!updated) {
-    throw new Error("Sesi tidak ditemukan.");
-  }
-
-  const version = getSessionVersion(updated);
-  revalidatePath("/home/focus");
-  revalidatePath("/home/study-analytics");
-
-  return {
-    success: true,
-    version,
-    session: serializeActiveSession(updated, version),
-  };
 }
 
 /**
@@ -728,27 +862,33 @@ export async function cancelFocusSessionAction(sessionId: string) {
  * Memperbarui catatan sesi fokus.
  */
 export async function updateSessionNoteAction(sessionId: string, rawNote: string) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:updateNote",
+    "Gagal menyimpan catatan sesi.",
+    sessionId,
+    async (userId) => {
+      const note = rawNote.trim().slice(0, 500);
 
-  const note = rawNote.trim().slice(0, 500);
+      const target = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+      });
 
-  const target = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-  });
+      if (!target || target.userId !== userId) {
+        throw new FocusBusinessError(
+          "Sesi tidak ditemukan atau bukan milik Anda.",
+          "SESSION_INACTIVE"
+        );
+      }
 
-  if (!target || target.userId !== userId) {
-    throw new Error("Sesi tidak ditemukan atau bukan milik Anda.");
-  }
+      await prisma.focusSession.update({
+        where: { id: sessionId },
+        data: { note },
+      });
 
-  await prisma.focusSession.update({
-    where: { id: sessionId },
-    data: { note },
-  });
-
-  revalidatePath("/home/focus");
-  return { success: true, note };
+      safeRevalidateFocusPaths(false);
+      return { note };
+    }
+  );
 }
 
 /**
@@ -785,90 +925,104 @@ export async function updateFocusSessionHistoryAction(
     correctedSec?: number;
   }
 ) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:updateHistory",
+    "Gagal memperbarui riwayat sesi.",
+    sessionId,
+    async (userId) => {
+      const target = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+      });
 
-  const target = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-  });
+      if (!target || target.userId !== userId) {
+        throw new FocusBusinessError(
+          "Sesi tidak ditemukan atau bukan milik Anda.",
+          "ACTION_ERROR"
+        );
+      }
 
-  if (!target || target.userId !== userId) {
-    throw new Error("Sesi tidak ditemukan atau bukan milik Anda.");
-  }
+      const updateData: {
+        courseId?: string | null;
+        taskId?: string | null;
+        note?: string | null;
+        accumulatedSec?: number;
+        isCorrected?: boolean;
+        status?: FocusSessionStatus;
+      } = {};
 
-  const updateData: {
-    courseId?: string | null;
-    taskId?: string | null;
-    note?: string | null;
-    accumulatedSec?: number;
-    isCorrected?: boolean;
-    status?: FocusSessionStatus;
-  } = {};
+      if (data.courseId !== undefined) updateData.courseId = data.courseId;
+      if (data.taskId !== undefined) updateData.taskId = data.taskId;
+      if (data.note !== undefined) updateData.note = data.note?.trim() || null;
 
-  if (data.courseId !== undefined) updateData.courseId = data.courseId;
-  if (data.taskId !== undefined) updateData.taskId = data.taskId;
-  if (data.note !== undefined) updateData.note = data.note?.trim() || null;
+      if (data.correctedSec !== undefined) {
+        if (data.correctedSec >= target.accumulatedSec) {
+          throw new FocusBusinessError(
+            "Koreksi durasi hanya boleh mengurangi durasi yang ada.",
+            "VALIDATION"
+          );
+        }
+        if (data.correctedSec < 60) {
+          throw new FocusBusinessError(
+            "Durasi minimal hasil koreksi adalah 60 detik (1 menit).",
+            "VALIDATION"
+          );
+        }
+        updateData.accumulatedSec = data.correctedSec;
+        updateData.isCorrected = true;
+        const newStatus = deriveStatus(
+          data.correctedSec,
+          target.plannedSec,
+          target.mode,
+          target.initialPlannedSec
+        );
+        if (newStatus) {
+          updateData.status = newStatus;
+        }
+      }
 
-  if (data.correctedSec !== undefined) {
-    if (data.correctedSec >= target.accumulatedSec) {
-      throw new Error("Koreksi durasi hanya boleh mengurangi durasi yang ada.");
+      const updated = await prisma.focusSession.update({
+        where: { id: sessionId },
+        data: updateData,
+        include: {
+          course: { select: { id: true, name: true, code: true } },
+          task: { select: { id: true, title: true } },
+        },
+      });
+
+      safeRevalidateFocusPaths(true);
+      return { session: updated };
     }
-    if (data.correctedSec < 60) {
-      throw new Error("Durasi minimal hasil koreksi adalah 60 detik (1 menit).");
-    }
-    updateData.accumulatedSec = data.correctedSec;
-    updateData.isCorrected = true;
-    const newStatus = deriveStatus(
-      data.correctedSec,
-      target.plannedSec,
-      target.mode,
-      target.initialPlannedSec
-    );
-    if (newStatus) {
-      updateData.status = newStatus;
-    }
-  }
-
-  const updated = await prisma.focusSession.update({
-    where: { id: sessionId },
-    data: updateData,
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      task: { select: { id: true, title: true } },
-    },
-  });
-
-  revalidatePath("/home/focus");
-  revalidatePath("/home/study-analytics");
-
-  return { success: true, session: updated };
+  );
 }
 
 /**
  * Menghapus sesi fokus dari riwayat oleh pemiliknya.
  */
 export async function deleteFocusSessionAction(sessionId: string) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:deleteHistory",
+    "Gagal menghapus sesi dari riwayat.",
+    sessionId,
+    async (userId) => {
+      const target = await prisma.focusSession.findUnique({
+        where: { id: sessionId },
+      });
 
-  const target = await prisma.focusSession.findUnique({
-    where: { id: sessionId },
-  });
+      if (!target || target.userId !== userId) {
+        throw new FocusBusinessError(
+          "Sesi tidak ditemukan atau bukan milik Anda.",
+          "ACTION_ERROR"
+        );
+      }
 
-  if (!target || target.userId !== userId) {
-    throw new Error("Sesi tidak ditemukan atau bukan milik Anda.");
-  }
+      await prisma.focusSession.delete({
+        where: { id: sessionId },
+      });
 
-  await prisma.focusSession.delete({
-    where: { id: sessionId },
-  });
-
-  revalidatePath("/home/focus");
-  revalidatePath("/home/study-analytics");
-
-  return { success: true };
+      safeRevalidateFocusPaths(true);
+      return {};
+    }
+  );
 }
 
 /**
@@ -1010,147 +1164,147 @@ const UpdatePreferenceSchema = z.object({
  * Memperbarui preferensi belajar user.
  */
 export async function updateStudyPreferencesAction(rawInput: z.infer<typeof UpdatePreferenceSchema>) {
-  const session = await requireUser();
-  assertCanMutate(session);
-  const userId = session.user!.id;
+  return runSafeFocusMutation(
+    "Focus:updatePreferences",
+    "Gagal menyimpan preferensi belajar.",
+    null,
+    async (userId) => {
+      const data = UpdatePreferenceSchema.parse(rawInput);
 
-  const data = UpdatePreferenceSchema.parse(rawInput);
+      const updatePayload: Prisma.StudyPreferenceUpdateInput = {
+        ...(data.focusDuration !== undefined ? { focusDuration: data.focusDuration } : {}),
+        ...(data.shortBreakDuration !== undefined ? { shortBreakDuration: data.shortBreakDuration } : {}),
+        ...(data.longBreakDuration !== undefined ? { longBreakDuration: data.longBreakDuration } : {}),
+        ...(data.longBreakInterval !== undefined ? { longBreakInterval: data.longBreakInterval } : {}),
+        ...(data.weeklyTargetMin !== undefined ? { weeklyTargetMin: data.weeklyTargetMin } : {}),
+        ...(data.minActiveDayMin !== undefined ? { minActiveDayMin: data.minActiveDayMin } : {}),
+        ...(data.showTargetRemaining !== undefined ? { showTargetRemaining: data.showTargetRemaining } : {}),
+        ...(data.activeDaysTarget !== undefined ? { activeDaysTarget: data.activeDaysTarget } : {}),
+        ...(data.aiConsent !== undefined ? { aiConsent: data.aiConsent } : {}),
+        ...(data.floatMode !== undefined ? { floatMode: data.floatMode } : {}),
+        ...(data.alertIntensity !== undefined ? { alertIntensity: data.alertIntensity } : {}),
+        ...(data.soundVolume !== undefined ? { soundVolume: data.soundVolume } : {}),
+        ...(data.lastCourseId !== undefined ? { lastCourseId: data.lastCourseId } : {}),
+        ...(data.lastTaskId !== undefined ? { lastTaskId: data.lastTaskId } : {}),
+        ...(data.lastMode !== undefined ? { lastMode: data.lastMode } : {}),
+        ...(data.autoStartBreak !== undefined ? { autoStartBreak: data.autoStartBreak } : {}),
+        ...(data.autoStartNextFocus !== undefined ? { autoStartNextFocus: data.autoStartNextFocus } : {}),
+        ...(data.aiMode !== undefined
+          ? { aiMode: data.aiMode === "PARTNER" ? AiPersonaMode.PARTNER : AiPersonaMode.COACH }
+          : {}),
+        ...(data.aiPartnerConfig !== undefined
+          ? { aiPartnerConfig: data.aiPartnerConfig as unknown as Prisma.InputJsonValue }
+          : {}),
+        ...(data.aiMemoryEnabled !== undefined ? { aiMemoryEnabled: data.aiMemoryEnabled } : {}),
+      };
 
-  const updatePayload: Prisma.StudyPreferenceUpdateInput = {
-    ...(data.focusDuration !== undefined ? { focusDuration: data.focusDuration } : {}),
-    ...(data.shortBreakDuration !== undefined ? { shortBreakDuration: data.shortBreakDuration } : {}),
-    ...(data.longBreakDuration !== undefined ? { longBreakDuration: data.longBreakDuration } : {}),
-    ...(data.longBreakInterval !== undefined ? { longBreakInterval: data.longBreakInterval } : {}),
-    ...(data.weeklyTargetMin !== undefined ? { weeklyTargetMin: data.weeklyTargetMin } : {}),
-    ...(data.minActiveDayMin !== undefined ? { minActiveDayMin: data.minActiveDayMin } : {}),
-    ...(data.showTargetRemaining !== undefined ? { showTargetRemaining: data.showTargetRemaining } : {}),
-    ...(data.activeDaysTarget !== undefined ? { activeDaysTarget: data.activeDaysTarget } : {}),
-    ...(data.aiConsent !== undefined ? { aiConsent: data.aiConsent } : {}),
-    ...(data.floatMode !== undefined ? { floatMode: data.floatMode } : {}),
-    ...(data.alertIntensity !== undefined ? { alertIntensity: data.alertIntensity } : {}),
-    ...(data.soundVolume !== undefined ? { soundVolume: data.soundVolume } : {}),
-    ...(data.lastCourseId !== undefined ? { lastCourseId: data.lastCourseId } : {}),
-    ...(data.lastTaskId !== undefined ? { lastTaskId: data.lastTaskId } : {}),
-    ...(data.lastMode !== undefined ? { lastMode: data.lastMode } : {}),
-    ...(data.autoStartBreak !== undefined ? { autoStartBreak: data.autoStartBreak } : {}),
-    ...(data.autoStartNextFocus !== undefined ? { autoStartNextFocus: data.autoStartNextFocus } : {}),
-    ...(data.aiMode !== undefined
-      ? { aiMode: data.aiMode === "PARTNER" ? AiPersonaMode.PARTNER : AiPersonaMode.COACH }
-      : {}),
-    ...(data.aiPartnerConfig !== undefined
-      ? { aiPartnerConfig: data.aiPartnerConfig as unknown as Prisma.InputJsonValue }
-      : {}),
-    ...(data.aiMemoryEnabled !== undefined ? { aiMemoryEnabled: data.aiMemoryEnabled } : {}),
-  };
+      let updated: StudyPreference & {
+        showTargetRemaining?: boolean;
+        activeDaysTarget?: number;
+        aiMode?: AiPersonaMode;
+        aiPartnerConfig?: Prisma.JsonValue | null;
+        aiMemoryEnabled?: boolean;
+        aiMemory?: Prisma.JsonValue | null;
+      };
+      try {
+        updated = await prisma.studyPreference.upsert({
+          where: { userId },
+          create: {
+            userId,
+            focusDuration: data.focusDuration ?? 1500,
+            shortBreakDuration: data.shortBreakDuration ?? 300,
+            longBreakDuration: data.longBreakDuration ?? 900,
+            longBreakInterval: data.longBreakInterval ?? 4,
+            weeklyTargetMin: data.weeklyTargetMin ?? 600,
+            minActiveDayMin: data.minActiveDayMin ?? 25,
+            showTargetRemaining: data.showTargetRemaining ?? true,
+            activeDaysTarget: data.activeDaysTarget ?? 5,
+            aiConsent: data.aiConsent ?? false,
+            floatMode: data.floatMode ?? FloatMode.IN_APP,
+            alertIntensity: data.alertIntensity ?? AlertIntensity.NORMAL,
+            soundVolume: data.soundVolume ?? 80,
+            lastCourseId: data.lastCourseId ?? null,
+            lastTaskId: data.lastTaskId ?? null,
+            lastMode: data.lastMode ?? null,
+            autoStartBreak: data.autoStartBreak ?? true,
+            autoStartNextFocus: data.autoStartNextFocus ?? false,
+            aiMode: data.aiMode === "PARTNER" ? AiPersonaMode.PARTNER : AiPersonaMode.COACH,
+            aiPartnerConfig: (data.aiPartnerConfig ?? DEFAULT_AI_PARTNER_CONFIG) as unknown as Prisma.InputJsonValue,
+            aiMemoryEnabled: data.aiMemoryEnabled ?? true,
+          },
+          update: updatePayload,
+        });
+      } catch (err: unknown) {
+        const errorObj = err as { code?: string; message?: string };
+        if (errorObj?.code === "P2021" || errorObj?.code === "P2022" || errorObj?.message?.includes("column")) {
+          const fallbackData = { ...updatePayload } as Record<string, unknown>;
+          delete fallbackData.showTargetRemaining;
+          delete fallbackData.activeDaysTarget;
+          delete fallbackData.aiMode;
+          delete fallbackData.aiPartnerConfig;
+          delete fallbackData.aiMemoryEnabled;
+          delete fallbackData.aiMemory;
 
-  let updated: StudyPreference & {
-    showTargetRemaining?: boolean;
-    activeDaysTarget?: number;
-    aiMode?: AiPersonaMode;
-    aiPartnerConfig?: Prisma.JsonValue | null;
-    aiMemoryEnabled?: boolean;
-    aiMemory?: Prisma.JsonValue | null;
-  };
-  try {
-    updated = await prisma.studyPreference.upsert({
-      where: { userId },
-      create: {
-        userId,
-        focusDuration: data.focusDuration ?? 1500,
-        shortBreakDuration: data.shortBreakDuration ?? 300,
-        longBreakDuration: data.longBreakDuration ?? 900,
-        longBreakInterval: data.longBreakInterval ?? 4,
-        weeklyTargetMin: data.weeklyTargetMin ?? 600,
-        minActiveDayMin: data.minActiveDayMin ?? 25,
-        showTargetRemaining: data.showTargetRemaining ?? true,
-        activeDaysTarget: data.activeDaysTarget ?? 5,
-        aiConsent: data.aiConsent ?? false,
-        floatMode: data.floatMode ?? FloatMode.IN_APP,
-        alertIntensity: data.alertIntensity ?? AlertIntensity.NORMAL,
-        soundVolume: data.soundVolume ?? 80,
-        lastCourseId: data.lastCourseId ?? null,
-        lastTaskId: data.lastTaskId ?? null,
-        lastMode: data.lastMode ?? null,
-        autoStartBreak: data.autoStartBreak ?? true,
-        autoStartNextFocus: data.autoStartNextFocus ?? false,
-        aiMode: data.aiMode === "PARTNER" ? AiPersonaMode.PARTNER : AiPersonaMode.COACH,
-        aiPartnerConfig: (data.aiPartnerConfig ?? DEFAULT_AI_PARTNER_CONFIG) as unknown as Prisma.InputJsonValue,
-        aiMemoryEnabled: data.aiMemoryEnabled ?? true,
-      },
-      update: updatePayload,
-    });
-  } catch (err: unknown) {
-    const errorObj = err as { code?: string; message?: string };
-    if (errorObj?.code === "P2021" || errorObj?.code === "P2022" || errorObj?.message?.includes("column")) {
-      // Fallback update tanpa kolom yang belum dimigrate
-      const fallbackData = { ...updatePayload } as Record<string, unknown>;
-      delete fallbackData.showTargetRemaining;
-      delete fallbackData.activeDaysTarget;
-      delete fallbackData.aiMode;
-      delete fallbackData.aiPartnerConfig;
-      delete fallbackData.aiMemoryEnabled;
-      delete fallbackData.aiMemory;
+          updated = await prisma.studyPreference.upsert({
+            where: { userId },
+            create: {
+              userId,
+              focusDuration: data.focusDuration ?? 1500,
+              shortBreakDuration: data.shortBreakDuration ?? 300,
+              longBreakDuration: data.longBreakDuration ?? 900,
+              longBreakInterval: data.longBreakInterval ?? 4,
+              weeklyTargetMin: data.weeklyTargetMin ?? 600,
+              minActiveDayMin: data.minActiveDayMin ?? 25,
+              aiConsent: data.aiConsent ?? false,
+              floatMode: data.floatMode ?? FloatMode.IN_APP,
+              alertIntensity: data.alertIntensity ?? AlertIntensity.NORMAL,
+              soundVolume: data.soundVolume ?? 80,
+              lastCourseId: data.lastCourseId ?? null,
+              lastTaskId: data.lastTaskId ?? null,
+              lastMode: data.lastMode ?? null,
+              autoStartBreak: data.autoStartBreak ?? true,
+              autoStartNextFocus: data.autoStartNextFocus ?? false,
+            } as unknown as Prisma.StudyPreferenceCreateInput,
+            update: fallbackData as unknown as Prisma.StudyPreferenceUpdateInput,
+          });
+          updated.showTargetRemaining = data.showTargetRemaining ?? true;
+          updated.activeDaysTarget = data.activeDaysTarget ?? 5;
+        } else {
+          throw err;
+        }
+      }
 
-      updated = await prisma.studyPreference.upsert({
-        where: { userId },
-        create: {
-          userId,
-          focusDuration: data.focusDuration ?? 1500,
-          shortBreakDuration: data.shortBreakDuration ?? 300,
-          longBreakDuration: data.longBreakDuration ?? 900,
-          longBreakInterval: data.longBreakInterval ?? 4,
-          weeklyTargetMin: data.weeklyTargetMin ?? 600,
-          minActiveDayMin: data.minActiveDayMin ?? 25,
-          aiConsent: data.aiConsent ?? false,
-          floatMode: data.floatMode ?? FloatMode.IN_APP,
-          alertIntensity: data.alertIntensity ?? AlertIntensity.NORMAL,
-          soundVolume: data.soundVolume ?? 80,
-          lastCourseId: data.lastCourseId ?? null,
-          lastTaskId: data.lastTaskId ?? null,
-          lastMode: data.lastMode ?? null,
-          autoStartBreak: data.autoStartBreak ?? true,
-          autoStartNextFocus: data.autoStartNextFocus ?? false,
-        } as unknown as Prisma.StudyPreferenceCreateInput,
-        update: fallbackData as unknown as Prisma.StudyPreferenceUpdateInput,
-      });
-      updated.showTargetRemaining = data.showTargetRemaining ?? true;
-      updated.activeDaysTarget = data.activeDaysTarget ?? 5;
-    } else {
-      throw err;
+      safeRevalidateFocusPaths(true);
+
+      return {
+        preferences: {
+          id: updated.id,
+          userId: updated.userId,
+          focusDuration: updated.focusDuration,
+          shortBreakDuration: updated.shortBreakDuration,
+          longBreakDuration: updated.longBreakDuration,
+          longBreakInterval: updated.longBreakInterval,
+          weeklyTargetMin: updated.weeklyTargetMin,
+          minActiveDayMin: updated.minActiveDayMin,
+          showTargetRemaining: updated.showTargetRemaining ?? data.showTargetRemaining ?? true,
+          activeDaysTarget: updated.activeDaysTarget ?? data.activeDaysTarget ?? 5,
+          aiConsent: updated.aiConsent,
+          floatMode: updated.floatMode,
+          alertIntensity: updated.alertIntensity,
+          soundVolume: updated.soundVolume,
+          lastCourseId: updated.lastCourseId,
+          lastTaskId: updated.lastTaskId,
+          lastMode: updated.lastMode,
+          autoStartBreak: updated.autoStartBreak,
+          autoStartNextFocus: updated.autoStartNextFocus,
+          aiMode: updated.aiMode === AiPersonaMode.PARTNER ? ("PARTNER" as const) : ("COACH" as const),
+          aiPartnerConfig: normalizePartnerConfig(updated.aiPartnerConfig ?? data.aiPartnerConfig),
+          aiMemoryEnabled: updated.aiMemoryEnabled ?? data.aiMemoryEnabled ?? true,
+          aiMemory: normalizeAiMemory(updated.aiMemory),
+        },
+      };
     }
-  }
-
-  revalidatePath("/home/focus");
-  revalidatePath("/home/study-analytics");
-
-  return {
-    success: true,
-    preferences: {
-      id: updated.id,
-      userId: updated.userId,
-      focusDuration: updated.focusDuration,
-      shortBreakDuration: updated.shortBreakDuration,
-      longBreakDuration: updated.longBreakDuration,
-      longBreakInterval: updated.longBreakInterval,
-      weeklyTargetMin: updated.weeklyTargetMin,
-      minActiveDayMin: updated.minActiveDayMin,
-      showTargetRemaining: updated.showTargetRemaining ?? data.showTargetRemaining ?? true,
-      activeDaysTarget: updated.activeDaysTarget ?? data.activeDaysTarget ?? 5,
-      aiConsent: updated.aiConsent,
-      floatMode: updated.floatMode,
-      alertIntensity: updated.alertIntensity,
-      soundVolume: updated.soundVolume,
-      lastCourseId: updated.lastCourseId,
-      lastTaskId: updated.lastTaskId,
-      lastMode: updated.lastMode,
-      autoStartBreak: updated.autoStartBreak,
-      autoStartNextFocus: updated.autoStartNextFocus,
-      aiMode: updated.aiMode === AiPersonaMode.PARTNER ? ("PARTNER" as const) : ("COACH" as const),
-      aiPartnerConfig: normalizePartnerConfig(updated.aiPartnerConfig ?? data.aiPartnerConfig),
-      aiMemoryEnabled: updated.aiMemoryEnabled ?? data.aiMemoryEnabled ?? true,
-      aiMemory: normalizeAiMemory(updated.aiMemory),
-    },
-  };
+  );
 }
 
 /**

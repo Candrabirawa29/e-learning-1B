@@ -67,6 +67,7 @@ enum ActivityAction {
   SUBMISSION_CREATED
   ROLE_CHANGED
   PASSWORD_RESET
+  SYSTEM_ERROR
 }
 
 enum FocusMode {

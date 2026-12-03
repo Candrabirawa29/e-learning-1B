@@ -89,7 +89,7 @@ export default async function AuditPage({
     ];
   }
 
-  const [logs, totalCount, actors, distinctEntityTypes] = await Promise.all([
+  const [logs, totalCount, errorCount, actors, distinctEntityTypes] = await Promise.all([
     prisma.activityLog.findMany({
       where,
       take: pageSize,
@@ -102,6 +102,7 @@ export default async function AuditPage({
       },
     }),
     prisma.activityLog.count({ where }),
+    prisma.activityLog.count({ where: { action: ActivityAction.SYSTEM_ERROR } }),
     prisma.profile.findMany({
       where: {
         activityLogs: { some: {} },
@@ -148,6 +149,7 @@ export default async function AuditPage({
       <AuditLogClient
         logs={logs}
         totalCount={totalCount}
+        errorCount={errorCount}
         page={page}
         pageSize={pageSize}
         actors={actors}

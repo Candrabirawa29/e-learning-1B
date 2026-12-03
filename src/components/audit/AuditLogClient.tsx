@@ -42,6 +42,7 @@ import {
   Copy,
   Check,
   Eye,
+  AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { ActivityAction } from "@prisma/client";
@@ -64,6 +65,7 @@ export interface AuditLogItem {
 interface AuditLogClientProps {
   logs: AuditLogItem[];
   totalCount: number;
+  errorCount: number;
   page: number;
   pageSize: number;
   actors: { id: string; name: string | null; email: string }[];
@@ -132,11 +134,16 @@ const ACTION_LABELS: Record<string, { label: string; color: string }> = {
     label: "Reset Password",
     color: "bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300 border-orange-200 dark:border-orange-800",
   },
+  SYSTEM_ERROR: {
+    label: "Error Sistem",
+    color: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border-red-300 dark:border-red-800",
+  },
 };
 
 export function AuditLogClient({
   logs,
   totalCount,
+  errorCount,
   page,
   pageSize,
   actors,
@@ -211,8 +218,40 @@ export function AuditLogClient({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const isErrorMode = currentFilters.action === "SYSTEM_ERROR";
+
   return (
     <div className="space-y-4">
+      {/* QUICK MODE SWITCHER: Semua Log vs Log Error Sistem */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant={isErrorMode ? "outline" : "default"}
+          size="sm"
+          onClick={() => applyFilter({ action: null, page: "1" })}
+          className="h-8 gap-1.5 text-xs font-semibold"
+        >
+          <Activity className="h-3.5 w-3.5" />
+          Semua Aktivitas
+        </Button>
+        <Button
+          type="button"
+          variant={isErrorMode ? "destructive" : "outline"}
+          size="sm"
+          onClick={() => applyFilter({ action: "SYSTEM_ERROR", page: "1" })}
+          className="h-8 gap-1.5 text-xs font-semibold"
+        >
+          <AlertTriangle className="h-3.5 w-3.5" />
+          Log Error Sistem
+          <Badge
+            variant={isErrorMode ? "secondary" : "outline"}
+            className="ml-0.5 h-4 px-1.5 text-[10px]"
+          >
+            {errorCount}
+          </Badge>
+        </Button>
+      </div>
+
       {/* FILTER & SEARCH CARD */}
       <div className="p-4 bg-card border rounded-lg shadow-sm space-y-3">
         {/* Row 1: Search & Dropdowns */}

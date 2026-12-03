@@ -1,5 +1,9 @@
 import { prisma } from "@/lib/prisma";
 import { ActivityAction } from "@prisma/client";
+import {
+  extractSanitizedErrorDetails,
+  sanitizeSensitiveText,
+} from "./error-handling";
 
 export async function logActivity({
   actorId,
@@ -35,4 +39,52 @@ export async function logActivity({
     // Activity logging should not fail the main user transaction
     console.error("Gagal mencatat log aktivitas:", error);
   }
+}
+
+/**
+ * Mencatat error server maupun client ke Log Aktivitas Admin (action = SYSTEM_ERROR)
+ * tanpa melempar error tambahan jika koneksi database sedang bermasalah.
+ */
+export async function logSystemError({
+  actorId,
+  source,
+  message,
+  error,
+  entityId,
+  metadata,
+}: {
+  actorId?: string | null;
+  source: string;
+  message?: string;
+  error?: unknown;
+  entityId?: string | null;
+  metadata?: Record<string, unknown>;
+}) {
+  const details = extractSanitizedErrorDetails(error);
+  const safeMessage = message
+    ? sanitizeSensitiveText(message).slice(0, 300)
+    : details.errorMessage;
+
+  console.error(`[SystemError:${source}]`, {
+    actorId: actorId ?? null,
+    entityId: entityId ?? null,
+    message: safeMessage,
+    code: details.errorCode,
+    errorMessage: details.errorMessage,
+  });
+
+  await logActivity({
+    actorId: actorId ?? null,
+    action: ActivityAction.SYSTEM_ERROR,
+    entityType: source.slice(0, 80),
+    entityId: entityId ?? null,
+    metadata: {
+      message: safeMessage,
+      errorName: details.errorName,
+      errorCode: details.errorCode,
+      errorDetail: details.errorMessage,
+      stackPreview: details.stackPreview,
+      ...(metadata ?? {}),
+    },
+  });
 }

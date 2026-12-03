@@ -406,7 +406,10 @@ export function FocusTimerDisplay({ courses, tasks }: FocusTimerDisplayProps) {
 
   const handleStartBreakFromTargetReached = async () => {
     stopAlarm();
-    await endSession();
+    const res = await endSession();
+    if (res.action !== "SAVED" && res.status === undefined) {
+      return;
+    }
     const longInterval = preferences?.longBreakInterval || 4;
     const isLongBreak = (completedCycles + 1) % longInterval === 0;
     startBreak(isLongBreak ? "LONG_BREAK" : "SHORT_BREAK");

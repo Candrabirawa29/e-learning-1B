@@ -84,7 +84,7 @@ export function FocusPreferenceDialog({
     e.preventDefault();
     setIsSaving(true);
     try {
-      await updateStudyPreferencesAction({
+      const res = await updateStudyPreferencesAction({
         focusDuration: focusMin * 60,
         shortBreakDuration: shortBreakMin * 60,
         longBreakDuration: longBreakMin * 60,
@@ -100,6 +100,10 @@ export function FocusPreferenceDialog({
         autoStartBreak,
         autoStartNextFocus,
       });
+      if (res && !res.success) {
+        toast.error(res.error || "Gagal menyimpan preferensi");
+        return;
+      }
       await refreshPreferences();
       toast.success("Preferensi belajar berhasil diperbarui!");
       onSaved?.();

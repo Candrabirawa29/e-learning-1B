@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCurrentSession, assertCanMutate } from "@/lib/auth/session";
 import { cloudinary } from "@/lib/cloudinary";
+import { logSystemError } from "@/lib/activity";
 
 export const runtime = "nodejs";
 
@@ -121,7 +122,11 @@ export async function POST(req: NextRequest) {
       publicId: uploadResult.public_id,
     });
   } catch (err: unknown) {
-    console.error("[Knowledge Image Upload]", err);
+    await logSystemError({
+      source: "Knowledge:uploadImage",
+      message: "Gagal mengunggah gambar di Learning Editor",
+      error: err,
+    });
     return NextResponse.json({ error: "Gagal mengunggah gambar." }, { status: 500 });
   }
 }

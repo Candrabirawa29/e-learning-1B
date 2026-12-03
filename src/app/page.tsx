@@ -3,6 +3,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { unstable_cache } from "next/cache";
 import { prisma } from "@/lib/prisma";
+import { logSystemError } from "@/lib/activity";
 import { getCurrentSession } from "@/lib/auth/session";
 import { siteConfig } from "@/lib/config";
 import { getWibDayOfWeek } from "@/lib/datetime";
@@ -129,7 +130,11 @@ const getCachedPublicData = unstable_cache(
         materials,
       };
     } catch (error) {
-      console.error("Gagal memuat data publik landing page:", error);
+      await logSystemError({
+        source: "LandingPage",
+        message: "Gagal memuat data publik landing page",
+        error,
+      });
       return {
         announcement: null,
         tasks: [],

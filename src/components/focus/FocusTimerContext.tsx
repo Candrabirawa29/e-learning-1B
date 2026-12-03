@@ -41,7 +41,26 @@ import {
   formatSecToMMSS,
   reconcileFocusSessionState,
 } from "@/lib/focus/session-logic";
+import { sanitizeClientErrorMessage } from "@/lib/error-handling";
 import { toast } from "sonner";
+
+function reportFocusClientError(source: string, err: unknown) {
+  if (typeof window === "undefined") return;
+  const message =
+    err instanceof Error ? err.message : typeof err === "string" ? err : "Unknown focus error";
+  const stack = err instanceof Error ? err.stack : undefined;
+  void fetch("/api/audit/client-error", {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      source,
+      message: message.slice(0, 400),
+      stack: stack ? stack.slice(0, 600) : undefined,
+      url: window.location.pathname,
+    }),
+  }).catch(() => {});
+}
 
 export type BreakType = "SHORT_BREAK" | "LONG_BREAK" | "NONE";
 
@@ -927,9 +946,16 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         const res = await updateActiveSessionContextAction(activeSession.id, data);
         if (res.success && res.session) {
           reconcileSession(res.session, res.version, { force: true });
+        } else if (!res.success) {
+          toast.error(res.error);
+          if (res.code === "SESSION_INACTIVE") {
+            await refreshActiveSession();
+          }
         }
       } catch (err: unknown) {
-        toast.error(err instanceof Error ? err.message : "Gagal memperbarui konteks sesi");
+        reportFocusClientError("FocusClient:changeContext", err);
+        toast.error(sanitizeClientErrorMessage(err, "Gagal memperbarui konteks sesi"));
+        await refreshActiveSession();
       }
     } else {
       // Simpan ke preferensi bila belum ada sesi aktif
@@ -1012,9 +1038,17 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
         alarmTriggeredSessionIdRef.current = null;
         return true;
       }
+      if (!res.success) {
+        toast.error(res.error);
+        if (res.code === "ALREADY_ACTIVE" || res.code === "SESSION_INACTIVE") {
+          await refreshActiveSession();
+        }
+      }
       return false;
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Gagal memulai sesi fokus");
+      reportFocusClientError("FocusClient:startFocus", err);
+      toast.error(sanitizeClientErrorMessage(err, "Gagal memulai sesi fokus"));
+      await refreshActiveSession();
       return false;
     } finally {
       setIsActionPending(false);
@@ -1054,9 +1088,13 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       const res = await pauseFocusSessionAction(activeSession.id);
       if (res.success && res.session) {
         reconcileSession(res.session, res.version, { mutationSeq: seq, force: true });
+      } else if (!res.success) {
+        toast.error(res.error);
+        await refreshActiveSession();
       }
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Gagal menjeda sesi");
+      reportFocusClientError("FocusClient:pause", err);
+      toast.error(sanitizeClientErrorMessage(err, "Gagal menjeda sesi"));
       await refreshActiveSession();
     } finally {
       setIsActionPending(false);
@@ -1091,9 +1129,13 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       const res = await resumeFocusSessionAction(activeSession.id);
       if (res.success && res.session) {
         reconcileSession(res.session, res.version, { mutationSeq: seq, force: true });
+      } else if (!res.success) {
+        toast.error(res.error);
+        await refreshActiveSession();
       }
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Gagal melanjutkan sesi");
+      reportFocusClientError("FocusClient:resume", err);
+      toast.error(sanitizeClientErrorMessage(err, "Gagal melanjutkan sesi"));
       await refreshActiveSession();
     } finally {
       setIsActionPending(false);
@@ -1135,9 +1177,13 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       if (res.success && res.session) {
         reconcileSession(res.session, res.version, { mutationSeq: seq, force: true });
         alarmTriggeredSessionIdRef.current = null;
+      } else if (!res.success) {
+        toast.error(res.error);
+        await refreshActiveSession();
       }
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Gagal memperpanjang sesi");
+      reportFocusClientError("FocusClient:extendFocus", err);
+      toast.error(sanitizeClientErrorMessage(err, "Gagal memperpanjang sesi"));
       await refreshActiveSession();
     } finally {
       setIsActionPending(false);
@@ -1153,6 +1199,16 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
     try {
       stopAlarm();
       const res = await endFocusSessionAction(activeSession.id, note);
+
+      if (!res.success) {
+        toast.error(res.error);
+        if (res.code === "SESSION_INACTIVE") {
+          await refreshActiveSession();
+          const todayCycles = await getTodayCompletedCyclesAction().catch(() => completedCycles);
+          setCompletedCycles(todayCycles);
+        }
+        return { action: "DISCARDED" };
+      }
 
       if (res.action === "DISCARDED") {
         reconcileSession(null);
@@ -1186,7 +1242,9 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
       // "Akhiri" menyelesaikan sesi dan kembali ke Siap tanpa istirahat otomatis
       return { action: "SAVED", status: res.status };
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Gagal mengakhiri sesi");
+      reportFocusClientError("FocusClient:endSession", err);
+      toast.error(sanitizeClientErrorMessage(err, "Gagal mengakhiri sesi"));
+      await refreshActiveSession();
       return { action: "DISCARDED" };
     } finally {
       setIsActionPending(false);
@@ -1199,12 +1257,21 @@ export function FocusTimerProvider({ children }: { children: React.ReactNode }) 
     setIsActionPending(true);
     try {
       stopAlarm();
-      await discardFocusSessionAction(activeSession.id);
+      const res = await discardFocusSessionAction(activeSession.id);
+      if (!res.success) {
+        toast.error(res.error);
+        if (res.code === "SESSION_INACTIVE") {
+          await refreshActiveSession();
+        }
+        return;
+      }
       reconcileSession(null);
       setSummarySession(null);
       alarmTriggeredSessionIdRef.current = null;
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Gagal membuang sesi");
+      reportFocusClientError("FocusClient:discardSession", err);
+      toast.error(sanitizeClientErrorMessage(err, "Gagal membuang sesi"));
+      await refreshActiveSession();
     } finally {
       setIsActionPending(false);
     }

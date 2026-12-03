@@ -10,8 +10,8 @@ export const prisma =
     log: process.env.NODE_ENV === "development" ? ["warn", "error"] : ["error"],
   });
 
-if (process.env.NODE_ENV !== "production") {
-  globalForPrisma.prisma = prisma;
-}
+// Cache PrismaClient on globalThis in all environments (including production serverless)
+// so separate route chunks inside the same worker share one connection pool.
+globalForPrisma.prisma = prisma;
 
 export default prisma;
