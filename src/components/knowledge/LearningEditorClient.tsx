@@ -10,21 +10,29 @@ import {
   ArchiveRestore,
   ArrowLeft,
   BookOpen,
+  Check,
   CheckCircle2,
   Clock,
+  Copy,
+  ExternalLink,
   FileText,
   FolderOpen,
+  GitFork,
+  Globe,
   Link2,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   PanelRightClose,
   PanelRightOpen,
   Plus,
   RefreshCw,
+  Share2,
   Star,
   Tag,
   Trash2,
+  Users,
   WifiOff,
   X,
 } from "lucide-react";
@@ -39,6 +47,7 @@ import {
   unlinkRelatedDocumentAction,
   unlinkTermFromDocumentAction,
   updateStudyDocumentMetadataAction,
+  updateStudyDocumentSharingAction,
 } from "@/actions/knowledge";
 import { Button } from "@/components/ui/button";
 import {
@@ -61,6 +70,7 @@ import {
   DOCUMENT_TYPE_MAP,
   DOCUMENT_TYPE_OPTIONS,
   type StudyDocumentType,
+  type StudyDocumentVisibility,
 } from "@/lib/knowledge/knowledge-logic";
 import type {
   DocumentFolderDto,
@@ -87,6 +97,7 @@ interface LearningEditorClientProps {
   folders: DocumentFolderDto[];
   availableTerms: { id: string; term: string; shortDefinition: string | null }[];
   availableDocs: { id: string; title: string; type: StudyDocumentType }[];
+  canPublishDirect?: boolean;
 }
 
 export function LearningEditorClient({
@@ -95,6 +106,7 @@ export function LearningEditorClient({
   folders: initialFolders,
   availableTerms,
   availableDocs,
+  canPublishDirect = false,
 }: LearningEditorClientProps) {
   const router = useRouter();
   const [doc, setDoc] = useState<StudyDocumentDetailDto>(initialDoc);
@@ -125,6 +137,15 @@ export function LearningEditorClient({
   const [linkingBusy, setLinkingBusy] = useState(false);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  // Sharing modal state
+  const [shareOpen, setShareOpen] = useState(false);
+  const [shareVisibility, setShareVisibility] = useState<StudyDocumentVisibility>(
+    initialDoc.visibility
+  );
+  const [shareAllowFork, setShareAllowFork] = useState<boolean>(initialDoc.allowFork);
+  const [savingShare, setSavingShare] = useState(false);
+  const [copiedShareLink, setCopiedShareLink] = useState(false);
 
   // Slash command menu state
   const [slashState, setSlashState] = useState<{
@@ -466,6 +487,72 @@ export function LearningEditorClient({
     toast.error(res.error ?? "Gagal menghapus dokumen.");
   };
 
+  const openShareModal = () => {
+    setShareVisibility(doc.visibility);
+    setShareAllowFork(doc.allowFork);
+    setCopiedShareLink(false);
+    setShareOpen(true);
+  };
+
+  const sharePathUrl =
+    doc.visibility === "PUBLIC" && doc.shareSlug
+      ? `/knowledge/${doc.shareSlug}`
+      : doc.visibility === "WORKSPACE"
+      ? `/home/kosakata/shared/${doc.id}`
+      : null;
+
+  const handleCopyShareUrl = async () => {
+    if (!sharePathUrl) return;
+    try {
+      const origin = typeof window !== "undefined" ? window.location.origin : "";
+      await navigator.clipboard.writeText(`${origin}${sharePathUrl}`);
+      setCopiedShareLink(true);
+      toast.success("Tautan berbagi berhasil disalin.");
+      setTimeout(() => setCopiedShareLink(false), 2000);
+    } catch {
+      toast.error("Gagal menyalin tautan.");
+    }
+  };
+
+  const handleSaveSharing = async () => {
+    setSavingShare(true);
+    try {
+      const res = await updateStudyDocumentSharingAction({
+        id: doc.id,
+        visibility: shareVisibility,
+        allowFork: shareAllowFork,
+      });
+      if (!res.success || !res.visibility || !res.publishStatus) {
+        toast.error(res.error ?? "Gagal memperbarui pengaturan berbagi.");
+        return;
+      }
+
+      setDoc((prev) => ({
+        ...prev,
+        visibility: res.visibility!,
+        publishStatus: res.publishStatus!,
+        shareSlug: res.shareSlug ?? prev.shareSlug,
+        allowFork: res.allowFork ?? shareAllowFork,
+        publishedAt: res.publishedAt ?? prev.publishedAt,
+        reviewNote: res.publishStatus === "REJECTED" ? prev.reviewNote : null,
+      }));
+
+      if (res.visibility === "PRIVATE") {
+        toast.success("Dokumen diatur ke mode Privat.");
+      } else if (res.visibility === "WORKSPACE") {
+        toast.success("Dokumen sekarang dibagikan ke seluruh Kelas 1-B.");
+      } else if (res.publishStatus === "APPROVED") {
+        toast.success("Dokumen berhasil dipublikasikan ke Web Publik!");
+      } else {
+        toast.success("Pengajuan publikasi dikirim ke antrean moderasi PJ / Admin.");
+      }
+    } catch {
+      toast.error("Terjadi kesalahan saat menyimpan pengaturan berbagi.");
+    } finally {
+      setSavingShare(false);
+    }
+  };
+
   const handleInlineCreateFolder = async (
     name: string
   ): Promise<DocumentFolderDto | null> => {
@@ -699,6 +786,42 @@ export function LearningEditorClient({
 
           <button
             type="button"
+            onClick={openShareModal}
+            title="Atur berbagi & publikasi catatan"
+            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition ${
+              doc.visibility === "PUBLIC" && doc.publishStatus === "APPROVED"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900/60 dark:bg-emerald-950/40 dark:text-emerald-300"
+                : doc.visibility === "PUBLIC" && doc.publishStatus === "PENDING"
+                ? "border-amber-200 bg-amber-50 text-amber-700 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+                : doc.visibility === "PUBLIC" && doc.publishStatus === "REJECTED"
+                ? "border-destructive/40 bg-destructive/10 text-destructive hover:bg-destructive/15"
+                : doc.visibility === "WORKSPACE"
+                ? "border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+            }`}
+          >
+            {doc.visibility === "PUBLIC" ? (
+              <Globe className="h-3.5 w-3.5" />
+            ) : doc.visibility === "WORKSPACE" ? (
+              <Users className="h-3.5 w-3.5" />
+            ) : (
+              <Share2 className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden sm:inline">
+              {doc.visibility === "PUBLIC"
+                ? doc.publishStatus === "APPROVED"
+                  ? "Publik"
+                  : doc.publishStatus === "PENDING"
+                  ? "Menunggu ACC"
+                  : "Ditolak"
+                : doc.visibility === "WORKSPACE"
+                ? "Kelas 1-B"
+                : "Bagikan"}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleToggleFavorite}
             title={doc.isFavorite ? "Hapus dari favorit" : "Tandai favorit"}
             className={`inline-flex h-8 w-8 items-center justify-center rounded-lg border transition ${
@@ -829,6 +952,16 @@ export function LearningEditorClient({
               )}
               <span className="opacity-70">Ketik `/` untuk perintah blok</span>
             </div>
+
+            {doc.forkedFrom && (
+              <div className="mb-4 inline-flex items-center gap-1.5 rounded-lg border border-border bg-muted/40 px-3 py-1.5 text-xs text-muted-foreground">
+                <GitFork className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Disalin dari <strong className="text-foreground">{doc.forkedFrom.title}</strong> oleh{" "}
+                  {doc.forkedFrom.authorName}
+                </span>
+              </div>
+            )}
 
             <EditorContent editor={editor} />
           </div>
@@ -1089,6 +1222,164 @@ export function LearningEditorClient({
           setSlashState((prev) => ({ ...prev, selectedIndex: idx }))
         }
       />
+
+      {/* Share & Publish Dialog */}
+      <Dialog open={shareOpen} onOpenChange={setShareOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Bagikan &amp; Publikasikan Catatan</DialogTitle>
+            <DialogDescription>
+              Pilih siapa yang dapat melihat catatan <strong>{title || "Tanpa Judul"}</strong>.
+              Folder pribadi dan daftar istilah kamus tidak pernah ikut dibagikan.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4">
+            {/* Visibility options */}
+            <div className="space-y-2">
+              {(
+                [
+                  {
+                    value: "PRIVATE",
+                    title: "Privat (Hanya Saya)",
+                    desc: "Catatan tersimpan pribadi di ruang Anda sendiri.",
+                    Icon: Lock,
+                  },
+                  {
+                    value: "WORKSPACE",
+                    title: "Kelas 1-B (Semua Anggota Aktif)",
+                    desc: "Langsung tampil di tab Jelajah untuk teman sekelas yang login.",
+                    Icon: Users,
+                  },
+                  {
+                    value: "PUBLIC",
+                    title: "Publik Web (/knowledge)",
+                    desc: canPublishDirect
+                      ? "Sebagai PJ/Admin, catatan langsung terbit ke direktori publik."
+                      : "Diajukan untuk persetujuan PJ atau Admin sebelum tampil ke publik.",
+                    Icon: Globe,
+                  },
+                ] as const
+              ).map(({ value, title: optTitle, desc, Icon }) => {
+                const selected = shareVisibility === value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setShareVisibility(value)}
+                    className={`flex w-full items-start gap-3 rounded-xl border p-3 text-left transition ${
+                      selected
+                        ? "border-primary bg-primary/5 ring-1 ring-primary"
+                        : "border-border hover:bg-muted/50"
+                    }`}
+                  >
+                    <Icon
+                      className={`mt-0.5 h-4 w-4 shrink-0 ${
+                        selected ? "text-primary" : "text-muted-foreground"
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-semibold text-foreground">{optTitle}</div>
+                      <div className="mt-0.5 text-[11px] text-muted-foreground">{desc}</div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Allow Fork checkbox */}
+            {shareVisibility !== "PRIVATE" && (
+              <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-muted/30 px-3.5 py-2.5 text-xs">
+                <div>
+                  <div className="font-medium text-foreground">
+                    Izinkan salin ke Ruang Pengetahuan lain
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">
+                    Pembaca dapat membuat salinan (fork) pribadi dari catatan ini.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={shareAllowFork}
+                  onChange={(e) => setShareAllowFork(e.target.checked)}
+                  className="h-4 w-4 rounded border-border accent-primary"
+                />
+              </label>
+            )}
+
+            {/* Moderation / Rejection Status */}
+            {doc.visibility === "PUBLIC" && doc.publishStatus === "PENDING" && (
+              <div className="rounded-xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/35 dark:text-amber-200">
+                Status saat ini: <strong>Menunggu persetujuan PJ / Admin</strong>. Perubahan yang
+                Anda tulis saat ini juga akan langsung terlihat saat peninjauan.
+              </div>
+            )}
+
+            {doc.visibility === "PUBLIC" && doc.publishStatus === "REJECTED" && (
+              <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+                <div>
+                  Pengajuan publikasi terakhir <strong>ditolak</strong>.
+                </div>
+                {doc.reviewNote && <div className="mt-1 opacity-90">Catatan: {doc.reviewNote}</div>}
+              </div>
+            )}
+
+            {/* Live Share Link */}
+            {sharePathUrl && (
+              <div className="space-y-1.5 rounded-xl border border-border bg-muted/20 p-3">
+                <div className="text-[11px] font-medium text-muted-foreground">
+                  Tautan Catatan Bersama
+                </div>
+                <div className="flex items-center gap-2">
+                  <code className="min-w-0 flex-1 truncate rounded-md border border-border bg-background px-2.5 py-1.5 text-[11px]">
+                    {sharePathUrl}
+                  </code>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={handleCopyShareUrl}
+                    className="h-8 gap-1 px-2.5 text-xs"
+                  >
+                    {copiedShareLink ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{copiedShareLink ? "Disalin" : "Salin"}</span>
+                  </Button>
+                  <Link
+                    href={sharePathUrl}
+                    target="_blank"
+                    className="inline-flex h-8 items-center gap-1 rounded-md border border-border bg-background px-2.5 text-xs font-medium hover:bg-muted"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </Link>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-2 flex justify-end gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setShareOpen(false)}
+            >
+              Tutup
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={savingShare}
+              onClick={handleSaveSharing}
+            >
+              {savingShare ? "Menyimpan..." : "Simpan Pengaturan"}
+            </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {/* Delete Confirmation Dialog */}
       <Dialog open={confirmDeleteOpen} onOpenChange={setConfirmDeleteOpen}>

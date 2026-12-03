@@ -8,7 +8,7 @@ import {
   getUserFoldersAndTags,
 } from "@/lib/knowledge/knowledge-queries";
 import { LearningEditorClient } from "@/components/knowledge/LearningEditorClient";
-import type { StudyDocumentType } from "@/lib/knowledge/knowledge-logic";
+import { canPublishDirectly, type StudyDocumentType } from "@/lib/knowledge/knowledge-logic";
 
 export const dynamic = "force-dynamic";
 
@@ -71,6 +71,7 @@ export default async function StudyDocumentEditorPage({ params }: PageProps) {
         title: d.title,
         type: d.type as StudyDocumentType,
       }))}
+      canPublishDirect={canPublishDirectly(session.realRole) && !session.isViewAs}
     />
   );
 }

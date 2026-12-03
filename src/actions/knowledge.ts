@@ -1,33 +1,53 @@
 "use server";
 
 import { prisma } from "@/lib/prisma";
-import { requireUser, assertCanMutate } from "@/lib/auth/session";
+import { requireUser, requirePJOrAdmin, assertCanMutate } from "@/lib/auth/session";
 import { visibleCoursesWhere } from "@/lib/courses/course-filter";
-import { DocumentType, Prisma } from "@prisma/client";
+import {
+  ActivityAction,
+  DocumentPublishStatus,
+  DocumentType,
+  DocumentVisibility,
+  Prisma,
+} from "@prisma/client";
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
+import { logActivity } from "@/lib/activity";
 import {
   CreateStudyDocumentSchema,
   DOCUMENT_TYPE_MAP,
   FolderMutationSchema,
+  ModeratePublicDocumentSchema,
   UpdateDocumentMetadataSchema,
+  UpdateDocumentSharingSchema,
+  canPublishDirectly,
+  canViewSharedDocument,
   computeDocumentMetrics,
+  generateShareSlug,
   getStarterDocumentContent,
 } from "@/lib/knowledge/knowledge-logic";
 import { AutosaveStudyDocumentSchema } from "@/lib/knowledge/knowledge-logic";
 import { executeStudyDocumentAutosave } from "@/lib/knowledge/knowledge-autosave";
 import {
   ListDocumentsQuery,
+  ListSharedDocumentsQuery,
   getKnowledgeOverviewStats,
+  getModerationQueueDocuments,
   getRecentlyAccessedDocuments,
   getUserFoldersAndTags,
+  listSharedStudyDocuments,
   listUserStudyDocuments,
 } from "@/lib/knowledge/knowledge-queries";
 
-function revalidateKnowledgePaths(docId?: string) {
+function revalidateKnowledgePaths(docId?: string, shareSlug?: string | null) {
   revalidatePath("/home/kosakata");
+  revalidatePath("/knowledge");
   if (docId) {
     revalidatePath(`/home/kosakata/${docId}`);
+    revalidatePath(`/home/kosakata/shared/${docId}`);
+  }
+  if (shareSlug) {
+    revalidatePath(`/knowledge/${shareSlug}`);
   }
 }
 
@@ -497,4 +517,359 @@ export async function unlinkRelatedDocumentAction(params: {
 
   revalidateKnowledgePaths(params.sourceDocId);
   return { success: true };
+}
+
+export async function fetchSharedKnowledgeWorkspaceAction(query: ListSharedDocumentsQuery) {
+  const session = await requireUser();
+  return listSharedStudyDocuments(query, {
+    userId: session.user!.id,
+    realRole: session.realRole,
+  });
+}
+
+export async function fetchModerationQueueAction() {
+  await requirePJOrAdmin();
+  return getModerationQueueDocuments();
+}
+
+export async function updateStudyDocumentSharingAction(
+  rawInput: z.infer<typeof UpdateDocumentSharingSchema>
+): Promise<{
+  success: boolean;
+  visibility?: DocumentVisibility;
+  publishStatus?: DocumentPublishStatus;
+  shareSlug?: string | null;
+  allowFork?: boolean;
+  publishedAt?: string | null;
+  error?: string;
+}> {
+  const session = await requireUser();
+  try {
+    assertCanMutate(session);
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : "Aksi ditolak." };
+  }
+
+  const parsed = UpdateDocumentSharingSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return { success: false, error: parsed.error.issues[0]?.message || "Pengaturan berbagi tidak valid." };
+  }
+
+  const userId = session.user!.id;
+  const data = parsed.data;
+
+  const doc = await prisma.studyDocument.findFirst({
+    where: { id: data.id, ownerId: userId },
+    select: {
+      id: true,
+      title: true,
+      visibility: true,
+      publishStatus: true,
+      shareSlug: true,
+      allowFork: true,
+      publishedAt: true,
+      archivedAt: true,
+    },
+  });
+
+  if (!doc) {
+    return { success: false, error: "Dokumen tidak ditemukan." };
+  }
+
+  if (doc.archivedAt && data.visibility !== "PRIVATE") {
+    return {
+      success: false,
+      error: "Keluarkan dokumen dari arsip terlebih dahulu sebelum membagikannya.",
+    };
+  }
+
+  const nextAllowFork = data.allowFork ?? doc.allowFork;
+  const isDirectPublisher = canPublishDirectly(session.realRole) && !session.isViewAs;
+
+  let nextVisibility: DocumentVisibility = DocumentVisibility.PRIVATE;
+  let nextPublishStatus: DocumentPublishStatus = DocumentPublishStatus.NONE;
+  let nextShareSlug: string | null = doc.shareSlug;
+  let nextPublishedAt: Date | null = doc.publishedAt;
+  let nextReviewedById: string | null | undefined = undefined;
+  let nextReviewedAt: Date | null | undefined = undefined;
+  let nextReviewNote: string | null | undefined = undefined;
+
+  if (data.visibility === "PRIVATE") {
+    nextVisibility = DocumentVisibility.PRIVATE;
+    nextPublishStatus = DocumentPublishStatus.NONE;
+    nextReviewNote = null;
+  } else if (data.visibility === "WORKSPACE") {
+    nextVisibility = DocumentVisibility.WORKSPACE;
+    nextPublishStatus = DocumentPublishStatus.NONE;
+    nextShareSlug = doc.shareSlug ?? generateShareSlug(doc.title, doc.id);
+    nextPublishedAt = doc.publishedAt ?? new Date();
+    nextReviewNote = null;
+  } else {
+    nextVisibility = DocumentVisibility.PUBLIC;
+    nextShareSlug = doc.shareSlug ?? generateShareSlug(doc.title, doc.id);
+
+    if (doc.visibility === "PUBLIC" && doc.publishStatus === "APPROVED") {
+      nextPublishStatus = DocumentPublishStatus.APPROVED;
+      nextPublishedAt = doc.publishedAt ?? new Date();
+    } else if (isDirectPublisher) {
+      nextPublishStatus = DocumentPublishStatus.APPROVED;
+      nextPublishedAt = doc.publishedAt ?? new Date();
+      nextReviewedById = userId;
+      nextReviewedAt = new Date();
+      nextReviewNote = null;
+    } else {
+      nextPublishStatus = DocumentPublishStatus.PENDING;
+      nextReviewNote = null;
+    }
+  }
+
+  const updated = await prisma.studyDocument.update({
+    where: { id: doc.id },
+    data: {
+      visibility: nextVisibility,
+      publishStatus: nextPublishStatus,
+      shareSlug: nextShareSlug,
+      allowFork: nextAllowFork,
+      publishedAt: nextPublishedAt,
+      ...(nextReviewedById !== undefined ? { reviewedById: nextReviewedById } : {}),
+      ...(nextReviewedAt !== undefined ? { reviewedAt: nextReviewedAt } : {}),
+      ...(nextReviewNote !== undefined ? { reviewNote: nextReviewNote } : {}),
+    },
+    select: {
+      visibility: true,
+      publishStatus: true,
+      shareSlug: true,
+      allowFork: true,
+      publishedAt: true,
+    },
+  });
+
+  revalidateKnowledgePaths(doc.id, updated.shareSlug ?? doc.shareSlug);
+
+  return {
+    success: true,
+    visibility: updated.visibility,
+    publishStatus: updated.publishStatus,
+    shareSlug: updated.shareSlug,
+    allowFork: updated.allowFork,
+    publishedAt: updated.publishedAt ? updated.publishedAt.toISOString() : null,
+  };
+}
+
+export async function moderatePublicDocumentAction(
+  rawInput: z.infer<typeof ModeratePublicDocumentSchema>
+): Promise<{ success: boolean; error?: string }> {
+  let session;
+  try {
+    session = await requirePJOrAdmin();
+    assertCanMutate(session);
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : "Akses ditolak." };
+  }
+
+  const parsed = ModeratePublicDocumentSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    return { success: false, error: parsed.error.issues[0]?.message || "Data moderasi tidak valid." };
+  }
+
+  const data = parsed.data;
+  const doc = await prisma.studyDocument.findUnique({
+    where: { id: data.id },
+    select: {
+      id: true,
+      ownerId: true,
+      title: true,
+      visibility: true,
+      publishStatus: true,
+      shareSlug: true,
+    },
+  });
+
+  if (!doc) {
+    return { success: false, error: "Dokumen tidak ditemukan." };
+  }
+
+  if ((data.decision === "APPROVE" || data.decision === "REJECT") && doc.visibility !== "PUBLIC") {
+    return {
+      success: false,
+      error: "Hanya dokumen dengan target Publik Web yang dapat disetujui atau ditolak.",
+    };
+  }
+
+  const trimmedNote = data.reviewNote?.trim() || null;
+  const now = new Date();
+  let nextShareSlug = doc.shareSlug;
+
+  if (data.decision === "APPROVE") {
+    nextShareSlug = doc.shareSlug ?? generateShareSlug(doc.title, doc.id);
+    await prisma.studyDocument.update({
+      where: { id: doc.id },
+      data: {
+        publishStatus: DocumentPublishStatus.APPROVED,
+        shareSlug: nextShareSlug,
+        publishedAt: now,
+        reviewedById: session.user!.id,
+        reviewedAt: now,
+        reviewNote: trimmedNote,
+      },
+    });
+  } else if (data.decision === "REJECT") {
+    await prisma.studyDocument.update({
+      where: { id: doc.id },
+      data: {
+        publishStatus: DocumentPublishStatus.REJECTED,
+        reviewedById: session.user!.id,
+        reviewedAt: now,
+        reviewNote: trimmedNote || "Pengajuan publikasi ditolak oleh moderator.",
+      },
+    });
+  } else {
+    await prisma.studyDocument.update({
+      where: { id: doc.id },
+      data: {
+        visibility: DocumentVisibility.PRIVATE,
+        publishStatus: DocumentPublishStatus.NONE,
+        reviewedById: session.user!.id,
+        reviewedAt: now,
+        reviewNote: trimmedNote || "Publikasi ditarik kembali oleh moderator.",
+      },
+    });
+  }
+
+  await logActivity({
+    actorId: session.user!.id,
+    action: ActivityAction.KNOWLEDGE_PUBLIC_MODERATED,
+    entityType: "StudyDocument",
+    entityId: doc.id,
+    metadata: {
+      title: doc.title,
+      ownerId: doc.ownerId,
+      decision: data.decision,
+      previousVisibility: doc.visibility,
+      previousPublishStatus: doc.publishStatus,
+      reviewNote: trimmedNote,
+    },
+  });
+
+  revalidateKnowledgePaths(doc.id, nextShareSlug);
+  return { success: true };
+}
+
+export async function forkStudyDocumentAction(
+  sourceDocId: string
+): Promise<{ success: boolean; documentId?: string; error?: string }> {
+  const idCheck = z.string().uuid().safeParse(sourceDocId);
+  if (!idCheck.success) {
+    return { success: false, error: "ID dokumen sumber tidak valid." };
+  }
+
+  const session = await requireUser();
+  try {
+    assertCanMutate(session);
+  } catch (err: unknown) {
+    return { success: false, error: err instanceof Error ? err.message : "Aksi ditolak." };
+  }
+
+  const viewerId = session.user!.id;
+  const source = await prisma.studyDocument.findUnique({
+    where: { id: sourceDocId },
+    select: {
+      id: true,
+      ownerId: true,
+      title: true,
+      type: true,
+      courseId: true,
+      content: true,
+      plainText: true,
+      excerpt: true,
+      wordCount: true,
+      tagLinks: {
+        select: {
+          tag: { select: { name: true } },
+        },
+      },
+      visibility: true,
+      publishStatus: true,
+      allowFork: true,
+      shareSlug: true,
+      archivedAt: true,
+    },
+  });
+
+  if (
+    !source ||
+    !canViewSharedDocument(
+      {
+        ownerId: source.ownerId,
+        visibility: source.visibility,
+        publishStatus: source.publishStatus,
+        archivedAt: source.archivedAt,
+      },
+      { userId: viewerId, realRole: session.realRole }
+    )
+  ) {
+    return { success: false, error: "Dokumen tidak ditemukan atau Anda tidak memiliki akses." };
+  }
+
+  if (!source.allowFork && source.ownerId !== viewerId) {
+    return { success: false, error: "Pemilik dokumen tidak mengizinkan penyalinan dokumen ini." };
+  }
+
+  let safeCourseId: string | null = null;
+  if (source.courseId) {
+    const accessibleCourse = await prisma.course.findFirst({
+      where: { id: source.courseId, ...visibleCoursesWhere(session) },
+      select: { id: true },
+    });
+    safeCourseId = accessibleCourse?.id ?? null;
+  }
+
+  const forkedTitle = `${source.title} (Salinan)`.slice(0, 160);
+  const created = await prisma.$transaction(async (tx) => {
+    const newDoc = await tx.studyDocument.create({
+      data: {
+        ownerId: viewerId,
+        title: forkedTitle,
+        type: source.type,
+        courseId: safeCourseId,
+        folderId: null,
+        content: source.content as Prisma.InputJsonValue,
+        plainText: source.plainText,
+        excerpt: source.excerpt,
+        wordCount: source.wordCount,
+        visibility: DocumentVisibility.PRIVATE,
+        publishStatus: DocumentPublishStatus.NONE,
+        allowFork: true,
+        forkedFromId: source.id,
+      },
+      select: { id: true },
+    });
+
+    const sourceTagNames = Array.from(
+      new Set(source.tagLinks.map((tl) => tl.tag.name.trim()).filter(Boolean))
+    );
+    for (const tagName of sourceTagNames) {
+      const viewerTag = await tx.documentTag.upsert({
+        where: { ownerId_name: { ownerId: viewerId, name: tagName } },
+        create: { ownerId: viewerId, name: tagName },
+        update: {},
+        select: { id: true },
+      });
+      await tx.documentTagRelation.create({
+        data: { documentId: newDoc.id, tagId: viewerTag.id },
+      });
+    }
+
+    if (source.ownerId !== viewerId) {
+      await tx.studyDocument.update({
+        where: { id: source.id },
+        data: { copyCount: { increment: 1 } },
+      });
+    }
+
+    return newDoc;
+  });
+
+  revalidateKnowledgePaths(created.id, source.shareSlug);
+  return { success: true, documentId: created.id };
 }

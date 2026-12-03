@@ -134,6 +134,10 @@ const ACTION_LABELS: Record<string, { label: string; color: string }> = {
     label: "Reset Password",
     color: "bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-300 border-orange-200 dark:border-orange-800",
   },
+  KNOWLEDGE_PUBLIC_MODERATED: {
+    label: "Moderasi Pengetahuan",
+    color: "bg-indigo-100 text-indigo-800 dark:bg-indigo-950 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800",
+  },
   SYSTEM_ERROR: {
     label: "Error Sistem",
     color: "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300 border-red-300 dark:border-red-800",

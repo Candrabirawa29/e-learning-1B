@@ -1,6 +1,19 @@
 import { prisma } from "@/lib/prisma";
-import { DocumentType, Prisma } from "@prisma/client";
-import { StudyDocumentType } from "./knowledge-logic";
+import {
+  DocumentPublishStatus,
+  DocumentType,
+  DocumentVisibility,
+  Prisma,
+} from "@prisma/client";
+import {
+  canViewSharedDocument,
+  isUuidString,
+  sanitizeLinkedDocumentsForViewer,
+  StudyDocumentPublishStatus,
+  StudyDocumentType,
+  StudyDocumentVisibility,
+  type SharedViewerContext,
+} from "./knowledge-logic";
 
 export interface DocumentFolderDto {
   id: string;
@@ -22,6 +35,16 @@ export interface StudyDocumentCardDto {
   wordCount: number;
   isFavorite: boolean;
   version: number;
+  visibility: StudyDocumentVisibility;
+  publishStatus: StudyDocumentPublishStatus;
+  shareSlug: string | null;
+  allowFork: boolean;
+  viewCount: number;
+  copyCount: number;
+  publishedAt: string | null;
+  reviewNote: string | null;
+  owner: { id: string; name: string | null };
+  forkedFrom: { id: string; title: string; authorName: string | null } | null;
   courseId: string | null;
   course: { id: string; name: string; code: string | null } | null;
   folderId: string | null;
@@ -39,7 +62,13 @@ export interface StudyDocumentDetailDto extends StudyDocumentCardDto {
   content: unknown;
   plainText: string;
   linkedTerms: { id: string; term: string; shortDefinition: string | null }[];
-  linkedDocuments: { id: string; title: string; type: StudyDocumentType }[];
+  linkedDocuments: {
+    id: string;
+    title: string;
+    type: StudyDocumentType;
+    visibility?: StudyDocumentVisibility;
+    shareSlug?: string | null;
+  }[];
 }
 
 export interface KnowledgeOverviewStatsDto {
@@ -63,25 +92,35 @@ export interface ListDocumentsQuery {
   limit?: number;
 }
 
-function serializeCard(doc: {
-  id: string;
-  title: string;
-  type: DocumentType;
-  excerpt: string | null;
-  wordCount: number;
-  isFavorite: boolean;
-  version: number;
-  courseId: string | null;
-  course: { id: string; name: string; code: string | null } | null;
-  folderId: string | null;
-  folder: { id: string; name: string; color: string | null } | null;
-  tagLinks: { tag: { name: string } }[];
-  _count: { termLinks: number; outgoingLinks: number; incomingLinks: number };
-  lastAccessedAt: Date;
-  archivedAt: Date | null;
-  createdAt: Date;
-  updatedAt: Date;
-}): StudyDocumentCardDto {
+export interface ListSharedDocumentsQuery {
+  search?: string;
+  type?: StudyDocumentType | "ALL";
+  courseId?: string;
+  scope?: "ALL" | "WORKSPACE" | "PUBLIC";
+  sortBy?: "recent" | "popular" | "most_copied";
+  page?: number;
+  limit?: number;
+}
+
+const cardInclude = {
+  owner: { select: { id: true, name: true } },
+  forkedFrom: {
+    select: {
+      id: true,
+      title: true,
+      owner: { select: { name: true } },
+    },
+  },
+  course: { select: { id: true, name: true, code: true } },
+  folder: { select: { id: true, name: true, color: true } },
+  tagLinks: { include: { tag: { select: { name: true } } } },
+  _count: { select: { termLinks: true, outgoingLinks: true, incomingLinks: true } },
+} satisfies Prisma.StudyDocumentInclude;
+
+function serializeCard(
+  doc: Prisma.StudyDocumentGetPayload<{ include: typeof cardInclude }>,
+  options?: { hidePrivateFolder?: boolean }
+): StudyDocumentCardDto {
   return {
     id: doc.id,
     title: doc.title,
@@ -90,12 +129,28 @@ function serializeCard(doc: {
     wordCount: doc.wordCount,
     isFavorite: doc.isFavorite,
     version: doc.version,
+    visibility: doc.visibility as StudyDocumentVisibility,
+    publishStatus: doc.publishStatus as StudyDocumentPublishStatus,
+    shareSlug: doc.shareSlug,
+    allowFork: doc.allowFork,
+    viewCount: doc.viewCount,
+    copyCount: doc.copyCount,
+    publishedAt: doc.publishedAt ? doc.publishedAt.toISOString() : null,
+    reviewNote: doc.reviewNote,
+    owner: { id: doc.owner.id, name: doc.owner.name },
+    forkedFrom: doc.forkedFrom
+      ? {
+          id: doc.forkedFrom.id,
+          title: doc.forkedFrom.title,
+          authorName: doc.forkedFrom.owner.name,
+        }
+      : null,
     courseId: doc.courseId,
     course: doc.course,
-    folderId: doc.folderId,
-    folder: doc.folder,
+    folderId: options?.hidePrivateFolder ? null : doc.folderId,
+    folder: options?.hidePrivateFolder ? null : doc.folder,
     tags: doc.tagLinks.map((tl) => tl.tag.name).sort((a, b) => a.localeCompare(b)),
-    linkedTermsCount: doc._count.termLinks,
+    linkedTermsCount: options?.hidePrivateFolder ? 0 : doc._count.termLinks,
     linkedDocsCount: doc._count.outgoingLinks + doc._count.incomingLinks,
     lastAccessedAt: doc.lastAccessedAt.toISOString(),
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
@@ -179,15 +234,10 @@ export async function getRecentlyAccessedDocuments(
     where: { ownerId: userId, archivedAt: null },
     orderBy: [{ lastAccessedAt: "desc" }, { updatedAt: "desc" }],
     take: limit,
-    include: {
-      course: { select: { id: true, name: true, code: true } },
-      folder: { select: { id: true, name: true, color: true } },
-      tagLinks: { include: { tag: { select: { name: true } } } },
-      _count: { select: { termLinks: true, outgoingLinks: true, incomingLinks: true } },
-    },
+    include: cardInclude,
   });
 
-  return docs.map(serializeCard);
+  return docs.map((d) => serializeCard(d));
 }
 
 export async function listUserStudyDocuments(
@@ -210,7 +260,7 @@ export async function listUserStudyDocuments(
   if (query.type && query.type !== "ALL") {
     where.type = query.type as DocumentType;
   }
-  if (query.courseId && query.courseId !== "all") {
+  if (query.courseId && query.courseId.toLowerCase() !== "all") {
     where.courseId = query.courseId;
   }
   if (query.folderId === "__none__") {
@@ -272,17 +322,12 @@ export async function listUserStudyDocuments(
       orderBy,
       skip: (page - 1) * limit,
       take: limit,
-      include: {
-        course: { select: { id: true, name: true, code: true } },
-        folder: { select: { id: true, name: true, color: true } },
-        tagLinks: { include: { tag: { select: { name: true } } } },
-        _count: { select: { termLinks: true, outgoingLinks: true, incomingLinks: true } },
-      },
+      include: cardInclude,
     }),
   ]);
 
   return {
-    items: rows.map(serializeCard),
+    items: rows.map((d) => serializeCard(d)),
     total,
     page,
     totalPages: Math.max(1, Math.ceil(total / limit)),
@@ -297,9 +342,7 @@ export async function getOwnedStudyDocumentDetail(
   const doc = await prisma.studyDocument.findFirst({
     where: { id: docId, ownerId: userId },
     include: {
-      course: { select: { id: true, name: true, code: true } },
-      folder: { select: { id: true, name: true, color: true } },
-      tagLinks: { include: { tag: { select: { name: true } } } },
+      ...cardInclude,
       termLinks: {
         include: {
           term: { select: { id: true, term: true, shortDefinition: true, archivedAt: true } },
@@ -307,15 +350,32 @@ export async function getOwnedStudyDocumentDetail(
       },
       outgoingLinks: {
         include: {
-          targetDoc: { select: { id: true, title: true, type: true, archivedAt: true } },
+          targetDoc: {
+            select: {
+              id: true,
+              title: true,
+              type: true,
+              visibility: true,
+              shareSlug: true,
+              archivedAt: true,
+            },
+          },
         },
       },
       incomingLinks: {
         include: {
-          sourceDoc: { select: { id: true, title: true, type: true, archivedAt: true } },
+          sourceDoc: {
+            select: {
+              id: true,
+              title: true,
+              type: true,
+              visibility: true,
+              shareSlug: true,
+              archivedAt: true,
+            },
+          },
         },
       },
-      _count: { select: { termLinks: true, outgoingLinks: true, incomingLinks: true } },
     },
   });
 
@@ -330,13 +390,24 @@ export async function getOwnedStudyDocumentDetail(
       .catch(() => {});
   }
 
-  const linkedDocMap = new Map<string, { id: string; title: string; type: StudyDocumentType }>();
+  const linkedDocMap = new Map<
+    string,
+    {
+      id: string;
+      title: string;
+      type: StudyDocumentType;
+      visibility?: StudyDocumentVisibility;
+      shareSlug?: string | null;
+    }
+  >();
   for (const out of doc.outgoingLinks) {
     if (!out.targetDoc.archivedAt) {
       linkedDocMap.set(out.targetDoc.id, {
         id: out.targetDoc.id,
         title: out.targetDoc.title,
         type: out.targetDoc.type as StudyDocumentType,
+        visibility: out.targetDoc.visibility as StudyDocumentVisibility,
+        shareSlug: out.targetDoc.shareSlug,
       });
     }
   }
@@ -346,6 +417,8 @@ export async function getOwnedStudyDocumentDetail(
         id: inc.sourceDoc.id,
         title: inc.sourceDoc.title,
         type: inc.sourceDoc.type as StudyDocumentType,
+        visibility: inc.sourceDoc.visibility as StudyDocumentVisibility,
+        shareSlug: inc.sourceDoc.shareSlug,
       });
     }
   }
@@ -364,6 +437,268 @@ export async function getOwnedStudyDocumentDetail(
         shortDefinition: tl.term.shortDefinition,
       })),
     linkedDocuments: Array.from(linkedDocMap.values()),
+  };
+}
+
+/**
+ * Daftar dokumen untuk tab "Jelajah Kelas & Publik" (/home/kosakata) maupun Direktori Publik (/knowledge).
+ * Bila viewer tidak login (null), HANYA dokumen visibility = PUBLIC dan publishStatus = APPROVED yang dikembalikan.
+ */
+export async function listSharedStudyDocuments(
+  query: ListSharedDocumentsQuery,
+  viewer?: SharedViewerContext | null
+): Promise<{
+  items: StudyDocumentCardDto[];
+  total: number;
+  page: number;
+  totalPages: number;
+}> {
+  const page = Math.max(1, query.page || 1);
+  const limit = Math.min(36, Math.max(6, query.limit || 12));
+  const isAuthenticated = Boolean(viewer?.userId);
+
+  const scopeFilter: Prisma.StudyDocumentWhereInput = !isAuthenticated
+    ? {
+        visibility: DocumentVisibility.PUBLIC,
+        publishStatus: DocumentPublishStatus.APPROVED,
+      }
+    : query.scope === "WORKSPACE"
+      ? { visibility: DocumentVisibility.WORKSPACE }
+      : query.scope === "PUBLIC"
+        ? {
+            visibility: DocumentVisibility.PUBLIC,
+            publishStatus: DocumentPublishStatus.APPROVED,
+          }
+        : {
+            OR: [
+              { visibility: DocumentVisibility.WORKSPACE },
+              {
+                visibility: DocumentVisibility.PUBLIC,
+                publishStatus: DocumentPublishStatus.APPROVED,
+              },
+            ],
+          };
+
+  const where: Prisma.StudyDocumentWhereInput = {
+    archivedAt: null,
+    AND: [scopeFilter],
+  };
+
+  if (query.type && query.type !== "ALL") {
+    where.type = query.type as DocumentType;
+  }
+  if (query.courseId && query.courseId.toLowerCase() !== "all") {
+    where.courseId = query.courseId;
+  }
+  if (query.search && query.search.trim().length > 0) {
+    const s = query.search.trim();
+    (where.AND as Prisma.StudyDocumentWhereInput[]).push({
+      OR: [
+        { title: { contains: s, mode: "insensitive" } },
+        { plainText: { contains: s, mode: "insensitive" } },
+        { excerpt: { contains: s, mode: "insensitive" } },
+        { owner: { name: { contains: s, mode: "insensitive" } } },
+        {
+          tagLinks: {
+            some: {
+              tag: { name: { contains: s, mode: "insensitive" } },
+            },
+          },
+        },
+      ],
+    });
+  }
+
+  let orderBy: Prisma.StudyDocumentOrderByWithRelationInput[];
+  switch (query.sortBy) {
+    case "popular":
+      orderBy = [{ viewCount: "desc" }, { updatedAt: "desc" }];
+      break;
+    case "most_copied":
+      orderBy = [{ copyCount: "desc" }, { updatedAt: "desc" }];
+      break;
+    case "recent":
+    default:
+      orderBy = [{ publishedAt: "desc" }, { updatedAt: "desc" }];
+      break;
+  }
+
+  const [total, rows] = await Promise.all([
+    prisma.studyDocument.count({ where }),
+    prisma.studyDocument.findMany({
+      where,
+      orderBy,
+      skip: (page - 1) * limit,
+      take: limit,
+      include: cardInclude,
+    }),
+  ]);
+
+  return {
+    items: rows.map((d) => serializeCard(d, { hidePrivateFolder: true })),
+    total,
+    page,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+  };
+}
+
+/**
+ * Antrean moderasi publikasi khusus PJ & Admin:
+ * - pending: ajuan PUBLIC yang menunggu persetujuan
+ * - approvedPublic: dokumen PUBLIC yang sedang tayang (dapat dicabut sewaktu-waktu)
+ */
+export async function getModerationQueueDocuments(): Promise<{
+  pending: StudyDocumentCardDto[];
+  approvedPublic: StudyDocumentCardDto[];
+}> {
+  const [pendingRows, approvedRows] = await Promise.all([
+    prisma.studyDocument.findMany({
+      where: {
+        archivedAt: null,
+        visibility: DocumentVisibility.PUBLIC,
+        publishStatus: DocumentPublishStatus.PENDING,
+      },
+      orderBy: [{ updatedAt: "desc" }],
+      take: 50,
+      include: cardInclude,
+    }),
+    prisma.studyDocument.findMany({
+      where: {
+        archivedAt: null,
+        visibility: DocumentVisibility.PUBLIC,
+        publishStatus: DocumentPublishStatus.APPROVED,
+      },
+      orderBy: [{ publishedAt: "desc" }, { updatedAt: "desc" }],
+      take: 50,
+      include: cardInclude,
+    }),
+  ]);
+
+  return {
+    pending: pendingRows.map((d) => serializeCard(d, { hidePrivateFolder: true })),
+    approvedPublic: approvedRows.map((d) => serializeCard(d, { hidePrivateFolder: true })),
+  };
+}
+
+/**
+ * Mengambil detail dokumen untuk mode baca publik / kelas (read-only).
+ * - Menegakkan `canViewSharedDocument`
+ * - Menyembunyikan Folder & GlossaryTerm pribadi pemilik
+ * - Menyaring DocumentLink agar tautan PRIVATE tidak pernah bocor
+ */
+export async function getSharedStudyDocumentDetail(
+  slugOrId: string,
+  viewer?: SharedViewerContext | null,
+  options?: { incrementView?: boolean }
+): Promise<StudyDocumentDetailDto | null> {
+  const cleanKey = slugOrId.trim();
+  if (!cleanKey) return null;
+
+  const doc = await prisma.studyDocument.findFirst({
+    where: {
+      OR: [
+        { shareSlug: cleanKey },
+        ...(isUuidString(cleanKey) ? [{ id: cleanKey }] : []),
+      ],
+    },
+    include: {
+      ...cardInclude,
+      outgoingLinks: {
+        include: {
+          targetDoc: {
+            select: {
+              id: true,
+              title: true,
+              type: true,
+              ownerId: true,
+              visibility: true,
+              publishStatus: true,
+              shareSlug: true,
+              archivedAt: true,
+            },
+          },
+        },
+      },
+      incomingLinks: {
+        include: {
+          sourceDoc: {
+            select: {
+              id: true,
+              title: true,
+              type: true,
+              ownerId: true,
+              visibility: true,
+              publishStatus: true,
+              shareSlug: true,
+              archivedAt: true,
+            },
+          },
+        },
+      },
+    },
+  });
+
+  if (!doc) return null;
+
+  const allowed = canViewSharedDocument(
+    {
+      ownerId: doc.ownerId,
+      visibility: doc.visibility as StudyDocumentVisibility,
+      publishStatus: doc.publishStatus as StudyDocumentPublishStatus,
+      archivedAt: doc.archivedAt,
+    },
+    viewer
+  );
+
+  if (!allowed) return null;
+
+  let effectiveViewCount = doc.viewCount;
+  if (
+    options?.incrementView &&
+    viewer?.userId !== doc.ownerId &&
+    (doc.visibility === DocumentVisibility.WORKSPACE ||
+      (doc.visibility === DocumentVisibility.PUBLIC &&
+        doc.publishStatus === DocumentPublishStatus.APPROVED))
+  ) {
+    await prisma.studyDocument
+      .updateMany({
+        where: { id: doc.id },
+        data: { viewCount: { increment: 1 } },
+      })
+      .then(() => {
+        effectiveViewCount += 1;
+      })
+      .catch(() => {});
+  }
+
+  const rawConnected = [
+    ...doc.outgoingLinks.map((o) => o.targetDoc),
+    ...doc.incomingLinks.map((i) => i.sourceDoc),
+  ];
+  const uniqueMap = new Map<string, (typeof rawConnected)[number]>();
+  for (const item of rawConnected) {
+    uniqueMap.set(item.id, item);
+  }
+
+  const safeLinkedDocs = sanitizeLinkedDocumentsForViewer(
+    Array.from(uniqueMap.values()).map((d) => ({
+      ...d,
+      type: d.type as StudyDocumentType,
+      visibility: d.visibility as StudyDocumentVisibility,
+      publishStatus: d.publishStatus as StudyDocumentPublishStatus,
+    })),
+    viewer
+  );
+
+  const card = serializeCard(doc, { hidePrivateFolder: true });
+  card.viewCount = effectiveViewCount;
+
+  return {
+    ...card,
+    content: doc.content,
+    plainText: doc.plainText,
+    linkedTerms: [], // Tidak membocorkan GlossaryTerm pribadi ke pembaca
+    linkedDocuments: safeLinkedDocs,
   };
 }
 

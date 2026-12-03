@@ -7,11 +7,18 @@ import {
   Archive,
   ArchiveRestore,
   BookOpen,
+  CheckCircle2,
   ChevronDown,
   Clock,
+  Compass,
+  Copy,
+  ExternalLink,
+  Eye,
   FileText,
   FolderOpen,
   FolderPlus,
+  GitFork,
+  Globe,
   Layers,
   Lightbulb,
   Loader2,
@@ -19,10 +26,14 @@ import {
   Plus,
   RotateCcw,
   Search,
+  ShieldCheck,
   Star,
   Tag,
   Trash2,
+  User,
+  Users,
   X,
+  XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -31,6 +42,10 @@ import {
   deleteDocumentFolderAction,
   deleteStudyDocumentAction,
   fetchKnowledgeWorkspaceAction,
+  fetchModerationQueueAction,
+  fetchSharedKnowledgeWorkspaceAction,
+  forkStudyDocumentAction,
+  moderatePublicDocumentAction,
   saveDocumentFolderAction,
   toggleStudyDocumentFavoriteAction,
 } from "@/actions/knowledge";
@@ -78,6 +93,8 @@ import {
 type HubTab =
   | "ALL"
   | "GLOSSARY"
+  | "EXPLORE"
+  | "MODERATION"
   | "FAVORITES"
   | "ARCHIVED"
   | StudyDocumentType;
@@ -89,6 +106,8 @@ interface KnowledgeSpaceClientProps {
   initialTags: DocumentTagDto[];
   initialRecentDocs: StudyDocumentCardDto[];
   initialDocs: StudyDocumentCardDto[];
+  canModerate?: boolean;
+  initialPendingModerationCount?: number;
 }
 
 const HUB_TABS: { id: HubTab; label: string }[] = [
@@ -118,6 +137,8 @@ export function KnowledgeSpaceClient({
   initialTags,
   initialRecentDocs,
   initialDocs,
+  canModerate = false,
+  initialPendingModerationCount = 0,
 }: KnowledgeSpaceClientProps) {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<HubTab>("ALL");
@@ -148,6 +169,24 @@ export function KnowledgeSpaceClient({
   const [deleteTarget, setDeleteTarget] = useState<StudyDocumentCardDto | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  // Explore (Jelajah Kelas & Publik) state
+  const [exploreDocs, setExploreDocs] = useState<StudyDocumentCardDto[]>([]);
+  const [loadingExplore, setLoadingExplore] = useState(false);
+  const [exploreSearch, setExploreSearch] = useState("");
+  const [exploreScope, setExploreScope] = useState<"ALL" | "WORKSPACE" | "PUBLIC">("ALL");
+  const [exploreType, setExploreType] = useState<"ALL" | StudyDocumentType>("ALL");
+  const [exploreCourseId, setExploreCourseId] = useState("");
+  const [exploreSort, setExploreSort] = useState<"recent" | "popular" | "most_copied">("recent");
+  const [forkingId, setForkingId] = useState<string | null>(null);
+
+  // Moderation queue state (PJ/Admin only)
+  const [pendingModCount, setPendingModCount] = useState(initialPendingModerationCount);
+  const [pendingModDocs, setPendingModDocs] = useState<StudyDocumentCardDto[]>([]);
+  const [approvedModDocs, setApprovedModDocs] = useState<StudyDocumentCardDto[]>([]);
+  const [loadingMod, setLoadingMod] = useState(false);
+  const [modBusyId, setModBusyId] = useState<string | null>(null);
+  const [reviewNotes, setReviewNotes] = useState<Record<string, string>>({});
+
   const hasActiveFilter = Boolean(
     search.trim() ||
       courseFilter ||
@@ -165,7 +204,7 @@ export function KnowledgeSpaceClient({
   };
 
   const refreshWorkspace = useCallback(async () => {
-    if (activeTab === "GLOSSARY") return;
+    if (activeTab === "GLOSSARY" || activeTab === "EXPLORE" || activeTab === "MODERATION") return;
 
     setLoadingDocs(true);
     try {
@@ -205,13 +244,108 @@ export function KnowledgeSpaceClient({
     }
   }, [activeTab, courseFilter, folderFilter, search, sortBy, tagFilter]);
 
+  const refreshExplore = useCallback(async () => {
+    setLoadingExplore(true);
+    try {
+      const res = await fetchSharedKnowledgeWorkspaceAction({
+        scope: exploreScope,
+        search: exploreSearch.trim() || undefined,
+        type: exploreType,
+        courseId: exploreCourseId || undefined,
+        sortBy: exploreSort,
+        limit: 36,
+      });
+      setExploreDocs(res.items);
+    } catch {
+      toast.error("Gagal memuat direktori Jelajah.");
+    } finally {
+      setLoadingExplore(false);
+    }
+  }, [exploreCourseId, exploreScope, exploreSearch, exploreSort, exploreType]);
+
+  const refreshModeration = useCallback(async () => {
+    if (!canModerate) return;
+    setLoadingMod(true);
+    try {
+      const res = await fetchModerationQueueAction();
+      setPendingModDocs(res.pending);
+      setApprovedModDocs(res.approvedPublic);
+      setPendingModCount(res.pending.length);
+    } catch {
+      toast.error("Gagal memuat antrean moderasi.");
+    } finally {
+      setLoadingMod(false);
+    }
+  }, [canModerate]);
+
   useEffect(() => {
-    if (activeTab === "GLOSSARY") return;
+    if (activeTab === "GLOSSARY" || activeTab === "EXPLORE" || activeTab === "MODERATION") return;
     const timer = setTimeout(() => {
       void refreshWorkspace();
     }, 260);
     return () => clearTimeout(timer);
   }, [activeTab, search, courseFilter, folderFilter, tagFilter, sortBy, refreshWorkspace]);
+
+  useEffect(() => {
+    if (activeTab !== "EXPLORE") return;
+    const timer = setTimeout(() => {
+      void refreshExplore();
+    }, 240);
+    return () => clearTimeout(timer);
+  }, [activeTab, refreshExplore]);
+
+  useEffect(() => {
+    if (activeTab !== "MODERATION") return;
+    void refreshModeration();
+  }, [activeTab, refreshModeration]);
+
+  const handleForkFromExplore = async (doc: StudyDocumentCardDto) => {
+    setForkingId(doc.id);
+    try {
+      const res = await forkStudyDocumentAction(doc.id);
+      if (!res.success || !res.documentId) {
+        toast.error(res.error || "Gagal menyalin catatan.");
+        return;
+      }
+      toast.success("Berhasil disalin ke Ruang Pengetahuanku.");
+      router.push(`/home/kosakata/${res.documentId}`);
+    } catch {
+      toast.error("Terjadi kesalahan saat menyalin catatan.");
+    } finally {
+      setForkingId(null);
+    }
+  };
+
+  const handleModerateDecision = async (
+    docId: string,
+    decision: "APPROVE" | "REJECT" | "REVOKE"
+  ) => {
+    setModBusyId(docId);
+    try {
+      const note = reviewNotes[docId]?.trim() || null;
+      const res = await moderatePublicDocumentAction({
+        id: docId,
+        decision,
+        reviewNote: note,
+      });
+      if (!res.success) {
+        toast.error(res.error || "Gagal memproses moderasi.");
+        return;
+      }
+      toast.success(
+        decision === "APPROVE"
+          ? "Publikasi disetujui dan tayang di web."
+          : decision === "REJECT"
+          ? "Pengajuan publikasi ditolak."
+          : "Publikasi ditarik kembali ke Privat."
+      );
+      await refreshModeration();
+    } catch {
+      toast.error("Terjadi kesalahan saat moderasi.");
+    } finally {
+      setModBusyId(null);
+    }
+  };
 
   const handleCreateDocument = async (type: StudyDocumentType) => {
     setActionError(null);
@@ -454,11 +588,451 @@ export function KnowledgeSpaceClient({
             </button>
           );
         })}
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("EXPLORE")}
+          className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+            activeTab === "EXPLORE"
+              ? "bg-indigo-600 text-white shadow-xs"
+              : "border border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+          }`}
+        >
+          <Compass className="h-3.5 w-3.5" />
+          <span>Jelajah</span>
+        </button>
+
+        {canModerate && (
+          <button
+            type="button"
+            onClick={() => setActiveTab("MODERATION")}
+            className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold transition ${
+              activeTab === "MODERATION"
+                ? "bg-amber-600 text-white shadow-xs"
+                : "border border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-300"
+            }`}
+          >
+            <ShieldCheck className="h-3.5 w-3.5" />
+            <span>Moderasi</span>
+            {pendingModCount > 0 && (
+              <span
+                className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold ${
+                  activeTab === "MODERATION"
+                    ? "bg-white text-amber-700"
+                    : "bg-amber-600 text-white"
+                }`}
+              >
+                {pendingModCount}
+              </span>
+            )}
+          </button>
+        )}
       </div>
 
       {/* Glossary Tab -> Preserved Glossary + Leitner Workspace */}
       {activeTab === "GLOSSARY" ? (
         <GlossaryPageClient courses={courses} embedded />
+      ) : activeTab === "EXPLORE" ? (
+        <div className="space-y-5">
+          {/* Explore Filter Bar */}
+          <div className="flex flex-col gap-3 rounded-2xl border border-border bg-card p-4 sm:flex-row sm:flex-wrap sm:items-center">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={exploreSearch}
+                onChange={(e) => setExploreSearch(e.target.value)}
+                placeholder="Cari catatan kelas & publik, judul, atau penulis..."
+                className="h-9 w-full rounded-lg border border-input bg-background pr-8 pl-9 text-xs text-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none"
+              />
+              {exploreSearch && (
+                <button
+                  type="button"
+                  onClick={() => setExploreSearch("")}
+                  className="absolute top-1/2 right-2.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+
+            <Select
+              value={exploreScope}
+              onValueChange={(v) => {
+                if (v === "ALL" || v === "WORKSPACE" || v === "PUBLIC") setExploreScope(v);
+              }}
+            >
+              <SelectTrigger className="h-9! w-full text-xs sm:w-40">
+                <SelectValue>
+                  {exploreScope === "ALL"
+                    ? "Kelas & Publik"
+                    : exploreScope === "WORKSPACE"
+                    ? "Khusus Kelas 1-B"
+                    : "Khusus Publik Web"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL" className="text-xs">
+                  Kelas &amp; Publik
+                </SelectItem>
+                <SelectItem value="WORKSPACE" className="text-xs">
+                  Khusus Kelas 1-B
+                </SelectItem>
+                <SelectItem value="PUBLIC" className="text-xs">
+                  Khusus Publik Web
+                </SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Select
+              value={exploreType}
+              onValueChange={(v) => setExploreType((v as StudyDocumentType | "ALL") || "ALL")}
+            >
+              <SelectTrigger className="h-9! w-full text-xs sm:w-40">
+                <SelectValue>
+                  {exploreType === "ALL" ? "Semua Tipe" : DOCUMENT_TYPE_MAP[exploreType].label}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="ALL" className="text-xs">
+                  Semua Tipe
+                </SelectItem>
+                {DOCUMENT_TYPE_OPTIONS.map((opt) => (
+                  <SelectItem key={opt.value} value={opt.value} className="text-xs">
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <CourseSearchCombobox
+              courses={courses}
+              value={exploreCourseId}
+              onChange={setExploreCourseId}
+              emptyLabel="Semua Mata Kuliah"
+            />
+
+            <Select
+              value={exploreSort}
+              onValueChange={(v) => {
+                if (v === "recent" || v === "popular" || v === "most_copied") setExploreSort(v);
+              }}
+            >
+              <SelectTrigger className="h-9! w-full text-xs sm:w-40">
+                <SelectValue>
+                  {exploreSort === "recent"
+                    ? "Terbaru"
+                    : exploreSort === "popular"
+                    ? "Banyak Dilihat"
+                    : "Banyak Disalin"}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="recent" className="text-xs">
+                  Terbaru
+                </SelectItem>
+                <SelectItem value="popular" className="text-xs">
+                  Banyak Dilihat
+                </SelectItem>
+                <SelectItem value="most_copied" className="text-xs">
+                  Banyak Disalin
+                </SelectItem>
+              </SelectContent>
+            </Select>
+
+            <Link
+              href="/knowledge"
+              target="_blank"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition hover:bg-muted"
+            >
+              <Globe className="h-3.5 w-3.5 text-emerald-600" />
+              <span>Direktori Web</span>
+              <ExternalLink className="h-3 w-3 opacity-70" />
+            </Link>
+          </div>
+
+          {/* Explore Results */}
+          {loadingExplore ? (
+            <div className="flex items-center justify-center rounded-2xl border border-border bg-card py-16">
+              <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              <span className="ml-2 text-sm text-muted-foreground">Memuat catatan bersama...</span>
+            </div>
+          ) : exploreDocs.length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-border bg-card px-6 py-14 text-center">
+              <Compass className="mx-auto h-10 w-10 text-muted-foreground/60" />
+              <h3 className="mt-3 text-base font-semibold text-foreground">
+                Belum ada catatan bersama yang ditemukan
+              </h3>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Bagikan catatan Anda ke Kelas 1-B atau ajukan ke Publik Web dari halaman editor.
+              </p>
+            </div>
+          ) : (
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+              {exploreDocs.map((doc) => {
+                const typeMeta = DOCUMENT_TYPE_MAP[doc.type];
+                return (
+                  <div
+                    key={doc.id}
+                    className="flex flex-col justify-between rounded-2xl border border-border bg-card p-5 transition hover:border-indigo-300 hover:shadow-xs"
+                  >
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="rounded-lg bg-indigo-50 px-2.5 py-0.5 text-[11px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                          {typeMeta.label}
+                        </span>
+                        {doc.visibility === "PUBLIC" ? (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                            <Globe className="h-2.5 w-2.5" />
+                            Publik
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-950/50 dark:text-sky-300">
+                            <Users className="h-2.5 w-2.5" />
+                            Kelas 1-B
+                          </span>
+                        )}
+                      </div>
+
+                      <Link
+                        href={`/home/kosakata/shared/${doc.id}`}
+                        className="mt-3 block text-base font-bold text-foreground hover:text-primary"
+                      >
+                        {doc.title}
+                      </Link>
+
+                      <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                        {doc.excerpt || "Belum ada ringkasan isi."}
+                      </p>
+
+                      {doc.forkedFrom && (
+                        <div className="mt-2 inline-flex items-center gap-1 text-[10px] text-muted-foreground">
+                          <GitFork className="h-2.5 w-2.5 shrink-0" />
+                          <span className="truncate">
+                            Dari {doc.forkedFrom.authorName}: {doc.forkedFrom.title}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="mt-4 space-y-3 border-t border-border/60 pt-3">
+                      <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                        <span className="inline-flex items-center gap-1 truncate font-medium text-foreground/85">
+                          <User className="h-3 w-3 shrink-0" />
+                          <span className="truncate">{doc.owner.name}</span>
+                        </span>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="inline-flex items-center gap-0.5">
+                            <Eye className="h-3 w-3" />
+                            {doc.viewCount}
+                          </span>
+                          <span className="inline-flex items-center gap-0.5">
+                            <Copy className="h-3 w-3" />
+                            {doc.copyCount}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <Link
+                          href={`/home/kosakata/shared/${doc.id}`}
+                          className="inline-flex h-8 flex-1 items-center justify-center rounded-lg border border-border bg-background px-3 text-xs font-medium text-foreground transition hover:bg-muted"
+                        >
+                          Baca
+                        </Link>
+                        {doc.allowFork && (
+                          <Button
+                            type="button"
+                            size="sm"
+                            disabled={forkingId === doc.id}
+                            onClick={() => handleForkFromExplore(doc)}
+                            className="h-8 gap-1 px-3 text-xs"
+                          >
+                            {forkingId === doc.id ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                            <span>Salin</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      ) : activeTab === "MODERATION" && canModerate ? (
+        <div className="space-y-6">
+          <div className="rounded-2xl border border-border bg-card p-5">
+            <div className="mb-4 flex items-center justify-between gap-2">
+              <div>
+                <h2 className="text-base font-bold text-foreground">
+                  Antrean Pengajuan Publik Web
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  Tinjau isi catatan sebelum mengizinkannya tampil di direktori publik `/knowledge`.
+                </p>
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={loadingMod}
+                onClick={() => void refreshModeration()}
+              >
+                Muat Ulang
+              </Button>
+            </div>
+
+            {loadingMod ? (
+              <div className="flex items-center justify-center py-12">
+                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                <span className="ml-2 text-xs text-muted-foreground">Memuat antrean...</span>
+              </div>
+            ) : pendingModDocs.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border py-10 text-center text-xs text-muted-foreground">
+                Tidak ada pengajuan publikasi yang menunggu peninjauan saat ini.
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {pendingModDocs.map((item) => (
+                  <div
+                    key={item.id}
+                    className="space-y-3 rounded-xl border border-border bg-background/60 p-4"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/60 dark:text-amber-300">
+                            Menunggu ACC
+                          </span>
+                          <span className="rounded-md bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {DOCUMENT_TYPE_MAP[item.type].label}
+                          </span>
+                          {item.course && (
+                            <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                              {item.course.code ? `${item.course.code} · ` : ""}
+                              {item.course.name}
+                            </span>
+                          )}
+                        </div>
+                        <Link
+                          href={`/home/kosakata/shared/${item.id}`}
+                          className="block text-sm font-bold text-foreground hover:underline"
+                        >
+                          {item.title}
+                        </Link>
+                        <div className="text-xs text-muted-foreground">
+                          Penulis: <strong className="text-foreground">{item.owner.name}</strong> ·{" "}
+                          {item.wordCount} kata
+                        </div>
+                        {item.excerpt && (
+                          <p className="line-clamp-2 text-xs text-muted-foreground">
+                            {item.excerpt}
+                          </p>
+                        )}
+                      </div>
+
+                      <Link
+                        href={`/home/kosakata/shared/${item.id}`}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-border bg-card px-3 text-xs font-medium hover:bg-muted"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        <span>Pratinjau Penuh</span>
+                      </Link>
+                    </div>
+
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                      <input
+                        type="text"
+                        value={reviewNotes[item.id] ?? ""}
+                        onChange={(e) =>
+                          setReviewNotes((prev) => ({ ...prev, [item.id]: e.target.value }))
+                        }
+                        placeholder="Catatan moderator (opsional, disarankan jika menolak)..."
+                        className="h-8 flex-1 rounded-lg border border-input bg-background px-3 text-xs focus:border-ring focus:outline-none"
+                      />
+                      <div className="flex items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          disabled={modBusyId === item.id}
+                          onClick={() => handleModerateDecision(item.id, "APPROVE")}
+                          className="h-8 gap-1 bg-emerald-600 px-3 text-xs text-white hover:bg-emerald-700"
+                        >
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          <span>Setujui</span>
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          disabled={modBusyId === item.id}
+                          onClick={() => handleModerateDecision(item.id, "REJECT")}
+                          className="h-8 gap-1 px-3 text-xs"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          <span>Tolak</span>
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Active Public Docs (Revoke Control) */}
+          <div className="rounded-2xl border border-border bg-card p-5">
+            <h2 className="mb-1 text-base font-bold text-foreground">
+              Catatan Publik Aktif ({approvedModDocs.length})
+            </h2>
+            <p className="mb-4 text-xs text-muted-foreground">
+              Moderator dapat menarik kembali catatan publik menjadi Privat kapan saja jika ditemukan pelanggaran.
+            </p>
+
+            {approvedModDocs.length === 0 ? (
+              <div className="rounded-xl border border-dashed border-border py-8 text-center text-xs text-muted-foreground">
+                Belum ada catatan publik yang aktif.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {approvedModDocs.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-background/50 px-4 py-3 text-xs"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <Link
+                        href={item.shareSlug ? `/knowledge/${item.shareSlug}` : `/home/kosakata/shared/${item.id}`}
+                        target="_blank"
+                        className="font-semibold text-foreground hover:underline"
+                      >
+                        {item.title}
+                      </Link>
+                      <div className="text-[11px] text-muted-foreground">
+                        Oleh {item.owner.name} · {item.viewCount} dilihat · {item.copyCount} salinan
+                      </div>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={modBusyId === item.id}
+                      onClick={() => handleModerateDecision(item.id, "REVOKE")}
+                      className="h-8 text-xs text-destructive hover:bg-destructive/10"
+                    >
+                      Tarik ke Privat
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
       ) : (
         <div className="space-y-6">
           {/* Recently Accessed Strip */}
@@ -684,9 +1258,35 @@ export function KnowledgeSpaceClient({
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
-                        <span className="rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
-                          {typeMeta.label}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-semibold text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300">
+                            {typeMeta.label}
+                          </span>
+                          {doc.visibility === "WORKSPACE" && (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-2 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-950/50 dark:text-sky-300">
+                              <Users className="h-2.5 w-2.5" />
+                              Kelas
+                            </span>
+                          )}
+                          {doc.visibility === "PUBLIC" && (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-medium ${
+                                doc.publishStatus === "APPROVED"
+                                  ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300"
+                                  : doc.publishStatus === "PENDING"
+                                  ? "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
+                                  : "bg-destructive/10 text-destructive"
+                              }`}
+                            >
+                              <Globe className="h-2.5 w-2.5" />
+                              {doc.publishStatus === "APPROVED"
+                                ? "Publik"
+                                : doc.publishStatus === "PENDING"
+                                ? "Menunggu ACC"
+                                : "Ditolak"}
+                            </span>
+                          )}
+                        </div>
                         <div className="flex items-center gap-1">
                           <button
                             type="button"

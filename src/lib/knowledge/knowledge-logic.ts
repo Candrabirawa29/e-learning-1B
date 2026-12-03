@@ -325,3 +325,112 @@ export const FolderMutationSchema = z.object({
   name: z.string().trim().min(1, "Nama folder wajib diisi").max(60),
   color: z.string().trim().max(24).nullable().optional(),
 });
+
+export type StudyDocumentVisibility = "PRIVATE" | "WORKSPACE" | "PUBLIC";
+export type StudyDocumentPublishStatus = "NONE" | "PENDING" | "APPROVED" | "REJECTED";
+
+export function canPublishDirectly(realRole?: string | null): boolean {
+  return realRole === "ADMIN" || realRole === "PJ";
+}
+
+export function generateShareSlug(title: string, docId: string): string {
+  const base = title
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  const shortId = docId.replace(/[^a-z0-9]/gi, "").toLowerCase().slice(0, 8) || "note";
+  return `${base || "catatan"}-${shortId}`;
+}
+
+export function isUuidString(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+export interface SharedViewerContext {
+  userId?: string | null;
+  realRole?: string | null;
+}
+
+export interface SharedDocumentAuthInput {
+  ownerId: string;
+  visibility: StudyDocumentVisibility;
+  publishStatus: StudyDocumentPublishStatus;
+  archivedAt: Date | string | null;
+}
+
+/**
+ * Pure server authorization check for viewing a StudyDocument in shared/public mode:
+ * - Archived documents are hidden from non-owners.
+ * - PRIVATE: owner only.
+ * - WORKSPACE: any authenticated class user.
+ * - PUBLIC: APPROVED for anyone (including unauthenticated guests); PENDING/REJECTED also viewable by owner or PJ/ADMIN for moderation preview.
+ */
+export function canViewSharedDocument(
+  doc: SharedDocumentAuthInput,
+  viewer?: SharedViewerContext | null
+): boolean {
+  const viewerId = viewer?.userId ?? null;
+  const isOwner = Boolean(viewerId && viewerId === doc.ownerId);
+
+  if (doc.archivedAt && !isOwner) {
+    return false;
+  }
+
+  if (doc.visibility === "PRIVATE") {
+    return isOwner;
+  }
+
+  if (doc.visibility === "WORKSPACE") {
+    return Boolean(viewerId);
+  }
+
+  // PUBLIC
+  if (doc.publishStatus === "APPROVED") {
+    return !doc.archivedAt || isOwner;
+  }
+
+  if (isOwner) return true;
+  if (doc.publishStatus === "PENDING" && canPublishDirectly(viewer?.realRole)) {
+    return true;
+  }
+
+  return false;
+}
+
+export function sanitizeLinkedDocumentsForViewer<
+  T extends {
+    id: string;
+    title: string;
+    type: StudyDocumentType;
+    ownerId: string;
+    visibility: StudyDocumentVisibility;
+    publishStatus: StudyDocumentPublishStatus;
+    shareSlug: string | null;
+    archivedAt: Date | string | null;
+  },
+>(docs: T[], viewer?: SharedViewerContext | null) {
+  return docs
+    .filter((d) => canViewSharedDocument(d, viewer))
+    .map((d) => ({
+      id: d.id,
+      title: d.title,
+      type: d.type,
+      visibility: d.visibility,
+      shareSlug: d.shareSlug,
+    }));
+}
+
+export const UpdateDocumentSharingSchema = z.object({
+  id: z.string().uuid(),
+  visibility: z.enum(["PRIVATE", "WORKSPACE", "PUBLIC"]),
+  allowFork: z.boolean().optional(),
+});
+
+export const ModeratePublicDocumentSchema = z.object({
+  id: z.string().uuid(),
+  decision: z.enum(["APPROVE", "REJECT", "REVOKE"]),
+  reviewNote: z.string().trim().max(300).nullable().optional(),
+});

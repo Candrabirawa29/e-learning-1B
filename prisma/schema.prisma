@@ -68,6 +68,7 @@ enum ActivityAction {
   ROLE_CHANGED
   PASSWORD_RESET
   SYSTEM_ERROR
+  KNOWLEDGE_PUBLIC_MODERATED
 }
 
 enum FocusMode {
@@ -140,8 +141,9 @@ model Profile {
   authoredTemplates    RoutineTemplate[] @relation("UserAuthoredTemplates")
   userRoutines         UserRoutine[]     @relation("UserRoutines")
   routineDailyLogs     RoutineDailyLog[] @relation("UserRoutineDailyLogs")
-  studyDocuments       StudyDocument[]   @relation("UserStudyDocuments")
-  documentFolders      DocumentFolder[]  @relation("UserDocumentFolders")
+  studyDocuments         StudyDocument[]   @relation("UserStudyDocuments")
+  reviewedStudyDocuments StudyDocument[]   @relation("ReviewedStudyDocuments")
+  documentFolders        DocumentFolder[]  @relation("UserDocumentFolders")
   documentTags         DocumentTag[]     @relation("UserDocumentTags")
 
   @@map("profiles")
@@ -663,6 +665,14 @@ enum DocumentType {
 enum DocumentVisibility {
   PRIVATE
   WORKSPACE
+  PUBLIC
+}
+
+enum DocumentPublishStatus {
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
 }
 
 model DocumentFolder {
@@ -697,27 +707,40 @@ model DocumentTag {
 }
 
 model StudyDocument {
-  id             String             @id @default(uuid())
+  id             String                @id @default(uuid())
   ownerId        String
   courseId       String?
   folderId       String?
+  forkedFromId   String?
   title          String
-  type           DocumentType       @default(NOTE)
+  type           DocumentType          @default(NOTE)
   content        Json
-  plainText      String             @default("") @db.Text
+  plainText      String                @default("") @db.Text
   excerpt        String?
-  visibility     DocumentVisibility @default(PRIVATE)
-  isFavorite     Boolean            @default(false)
-  wordCount      Int                @default(0)
-  version        Int                @default(1)
-  lastAccessedAt DateTime           @default(now())
+  visibility     DocumentVisibility    @default(PRIVATE)
+  publishStatus  DocumentPublishStatus @default(NONE)
+  shareSlug      String?               @unique
+  allowFork      Boolean               @default(true)
+  viewCount      Int                   @default(0)
+  copyCount      Int                   @default(0)
+  publishedAt    DateTime?
+  reviewedById   String?
+  reviewedAt     DateTime?
+  reviewNote     String?
+  isFavorite     Boolean               @default(false)
+  wordCount      Int                   @default(0)
+  version        Int                   @default(1)
+  lastAccessedAt DateTime              @default(now())
   archivedAt     DateTime?
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
+  createdAt      DateTime              @default(now())
+  updatedAt      DateTime              @updatedAt
 
   owner         Profile               @relation("UserStudyDocuments", fields: [ownerId], references: [id], onDelete: Cascade)
+  reviewedBy    Profile?              @relation("ReviewedStudyDocuments", fields: [reviewedById], references: [id], onDelete: SetNull)
   course        Course?               @relation(fields: [courseId], references: [id], onDelete: SetNull)
   folder        DocumentFolder?       @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  forkedFrom    StudyDocument?        @relation("StudyDocumentForks", fields: [forkedFromId], references: [id], onDelete: SetNull)
+  forks         StudyDocument[]       @relation("StudyDocumentForks")
   tagLinks      DocumentTagRelation[]
   termLinks     DocumentTermLink[]
   outgoingLinks DocumentLink[]        @relation("SourceDocumentLinks")
@@ -727,6 +750,7 @@ model StudyDocument {
   @@index([ownerId, type])
   @@index([ownerId, folderId])
   @@index([ownerId, isFavorite])
+  @@index([visibility, publishStatus, archivedAt])
   @@index([courseId])
   @@map("study_documents")
 }
