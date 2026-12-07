@@ -20,8 +20,6 @@ import {
   CloudLightning,
   CloudRain,
   Droplets,
-  Mic,
-  MicOff,
   SlidersHorizontal,
   Smartphone,
   Sparkles,
@@ -36,10 +34,6 @@ interface AmbientSoundPopoverProps {
   onSelectAmbient: (kind: AmbientSoundKind) => void;
   ambientVolume: number;
   onVolumeChange?: (volume: number) => void;
-  showVoiceGuidanceToggle?: boolean;
-  voiceGuidanceEnabled?: boolean;
-  onToggleVoiceGuidance?: () => void;
-  voiceGuidanceSupported?: boolean;
   showGuidanceToggle?: boolean;
   soundCuesEnabled?: boolean;
   onToggleSoundCues?: () => void;
@@ -78,10 +72,6 @@ export function AmbientSoundPopover({
   onSelectAmbient,
   ambientVolume,
   onVolumeChange,
-  showVoiceGuidanceToggle = false,
-  voiceGuidanceEnabled = true,
-  onToggleVoiceGuidance,
-  voiceGuidanceSupported = true,
   showGuidanceToggle = false,
   soundCuesEnabled = true,
   onToggleSoundCues,
@@ -148,49 +138,9 @@ export function AmbientSoundPopover({
           </PopoverTitle>
         </PopoverHeader>
 
-        {/* Toggle khusus BreathBox: Suara Pemandu + Nada Panduan + Getar */}
-        {(showVoiceGuidanceToggle || showGuidanceToggle || showHapticToggle) && (
+        {/* Toggle khusus BreathBox: Nada Panduan + Getar */}
+        {(showGuidanceToggle || showHapticToggle) && (
           <div className="space-y-1.5">
-            {showVoiceGuidanceToggle && (
-              <button
-                type="button"
-                onClick={onToggleVoiceGuidance}
-                disabled={!voiceGuidanceSupported}
-                className={`w-full flex items-center justify-between px-2.5 py-2 rounded-lg border text-xs transition-colors ${
-                  !voiceGuidanceSupported
-                    ? "bg-muted/20 border-border text-muted-foreground opacity-60 cursor-not-allowed"
-                    : voiceGuidanceEnabled
-                    ? "bg-primary/10 border-primary/35 text-foreground cursor-pointer"
-                    : "bg-muted/30 border-border text-muted-foreground hover:text-foreground cursor-pointer"
-                }`}
-              >
-                <span className="flex items-center gap-2 font-medium text-left">
-                  {voiceGuidanceEnabled && voiceGuidanceSupported ? (
-                    <Mic className="h-3.5 w-3.5 text-primary shrink-0" />
-                  ) : (
-                    <MicOff className="h-3.5 w-3.5 shrink-0" />
-                  )}
-                  <span className="flex flex-col leading-tight">
-                    <span>Panduan Suara &amp; Hitung Mundur</span>
-                    <span className="text-[10px] font-normal text-muted-foreground">
-                      {voiceGuidanceSupported
-                        ? "Tarik napas, tiga, dua, satu..."
-                        : "Browser tidak mendukung suara TTS"}
-                    </span>
-                  </span>
-                </span>
-                <span
-                  className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
-                    voiceGuidanceEnabled && voiceGuidanceSupported
-                      ? "bg-primary text-primary-foreground"
-                      : "bg-muted text-muted-foreground"
-                  }`}
-                >
-                  {voiceGuidanceEnabled && voiceGuidanceSupported ? "Aktif" : "Mati"}
-                </span>
-              </button>
-            )}
-
             {showGuidanceToggle && (
               <button
                 type="button"
