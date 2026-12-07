@@ -41,6 +41,12 @@ import {
   startAmbientSound,
   stopAmbientSound,
 } from "@/lib/focus/sounds";
+import {
+  isSpeechSynthesisSupported,
+  speakBreathComplete,
+  speakBreathPhaseCountdown,
+  stopBreathVoiceGuidance,
+} from "@/lib/focus/breathing-voice";
 import { AmbientSoundPopover } from "@/components/focus/AmbientSoundPopover";
 import { AmbientZenBackdrop } from "@/components/focus/AmbientZenBackdrop";
 import { useOptionalFocusTimer } from "@/components/focus/FocusTimerContext";
@@ -113,6 +119,7 @@ export function BoxBreathingStudio({
 
   const focusTimer = useOptionalFocusTimer();
 
+  const [voiceGuidanceEnabled, setVoiceGuidanceEnabled] = React.useState<boolean>(true);
   const [soundCuesEnabled, setSoundCuesEnabled] = React.useState<boolean>(true);
   const [ambientKind, setAmbientKind] = React.useState<AmbientSoundKind>("NONE");
   const [hapticEnabled, setHapticEnabled] = React.useState<boolean>(false);
@@ -146,11 +153,13 @@ export function BoxBreathingStudio({
 
   const [elapsedMs, setElapsedMs] = React.useState<number>(0);
   const [supportsVibrate, setSupportsVibrate] = React.useState<boolean>(false);
+  const [supportsVoice, setSupportsVoice] = React.useState<boolean>(true);
 
   const accumulatedMsRef = React.useRef<number>(0);
   const latestElapsedMsRef = React.useRef<number>(0);
   const startedAtPerfRef = React.useRef<number | null>(null);
   const lastPhaseRef = React.useRef<BreathPhase | null>(null);
+  const lastSpokenKeyRef = React.useRef<string | null>(null);
   const rafIdRef = React.useRef<number | null>(null);
   const ownedAmbientRef = React.useRef<boolean>(false);
   const pomodoroAmbientRef = React.useRef<AmbientSoundKind>(focusTimer?.ambientSound ?? "NONE");
@@ -160,6 +169,7 @@ export function BoxBreathingStudio({
     setSupportsVibrate(
       typeof navigator !== "undefined" && typeof navigator.vibrate === "function"
     );
+    setSupportsVoice(isSpeechSynthesisSupported());
   }, []);
 
   React.useEffect(() => {
@@ -167,10 +177,18 @@ export function BoxBreathingStudio({
     pomodoroAmbientVolRef.current = focusTimer?.ambientVolume ?? 60;
   }, [focusTimer?.ambientSound, focusTimer?.ambientVolume]);
 
+  const voiceGuidanceRef = React.useRef(voiceGuidanceEnabled);
   const soundCuesRef = React.useRef(soundCuesEnabled);
   const ambientKindRef = React.useRef(ambientKind);
   const hapticRef = React.useRef(hapticEnabled);
   const volumeRef = React.useRef(volume);
+
+  React.useEffect(() => {
+    voiceGuidanceRef.current = voiceGuidanceEnabled;
+    if (!voiceGuidanceEnabled) {
+      stopBreathVoiceGuidance();
+    }
+  }, [voiceGuidanceEnabled]);
 
   React.useEffect(() => {
     soundCuesRef.current = soundCuesEnabled;
@@ -249,6 +267,7 @@ export function BoxBreathingStudio({
       if (rafIdRef.current !== null) {
         cancelAnimationFrame(rafIdRef.current);
       }
+      stopBreathVoiceGuidance();
       restoreOrStopStudioAudio();
     };
   }, [restoreOrStopStudioAudio]);
@@ -291,6 +310,21 @@ export function BoxBreathingStudio({
         }
       }
 
+      if (!nextFrame.isTargetCompleted) {
+        const spokenKey = `${nextFrame.currentCycleNumber}:${nextFrame.phase}:${nextFrame.phaseRemainingSec}`;
+        if (spokenKey !== lastSpokenKeyRef.current) {
+          lastSpokenKeyRef.current = spokenKey;
+          if (voiceGuidanceRef.current) {
+            speakBreathPhaseCountdown(
+              nextFrame.phase,
+              nextFrame.phaseRemainingSec,
+              nextFrame.phaseDurationSec,
+              volumeRef.current
+            );
+          }
+        }
+      }
+
       latestElapsedMsRef.current = totalMs;
       setElapsedMs(totalMs);
 
@@ -299,10 +333,13 @@ export function BoxBreathingStudio({
         accumulatedMsRef.current = doneMs;
         latestElapsedMsRef.current = doneMs;
         startedAtPerfRef.current = null;
+        lastSpokenKeyRef.current = null;
         setStatus("COMPLETED");
         setIsZenMode(false);
         restoreOrStopStudioAudio();
-        if (soundCuesRef.current) {
+        if (voiceGuidanceRef.current) {
+          speakBreathComplete(volumeRef.current);
+        } else if (soundCuesRef.current) {
           soundEffects.playBreakComplete(volumeRef.current);
         }
         return;
@@ -337,8 +374,12 @@ export function BoxBreathingStudio({
 
     if (status === "IDLE" || status === "COMPLETED") {
       lastPhaseRef.current = "INHALE";
+      lastSpokenKeyRef.current = `1:INHALE:${activeTiming.inhaleSec}`;
       if (soundCuesEnabled) {
         playBreathPhaseCue("INHALE", volume);
+      }
+      if (voiceGuidanceEnabled) {
+        speakBreathPhaseCountdown("INHALE", activeTiming.inhaleSec, activeTiming.inhaleSec, volume);
       }
       if (ambientKind !== "NONE") {
         ownedAmbientRef.current = true;
@@ -360,6 +401,7 @@ export function BoxBreathingStudio({
     if (status !== "RUNNING") return;
     accumulatedMsRef.current = latestElapsedMsRef.current;
     setElapsedMs(latestElapsedMsRef.current);
+    stopBreathVoiceGuidance();
     setStatus("PAUSED");
   };
 
@@ -367,6 +409,7 @@ export function BoxBreathingStudio({
     const snappedMs = latestElapsedMsRef.current;
     accumulatedMsRef.current = snappedMs;
     setElapsedMs(snappedMs);
+    stopBreathVoiceGuidance();
     restoreOrStopStudioAudio();
     setIsZenMode(false);
 
@@ -377,7 +420,9 @@ export function BoxBreathingStudio({
     }
 
     setStatus("COMPLETED");
-    if (soundCuesEnabled) {
+    if (voiceGuidanceEnabled) {
+      speakBreathComplete(volume);
+    } else if (soundCuesEnabled) {
       soundEffects.playBreakComplete(volume);
     }
   };
@@ -387,10 +432,12 @@ export function BoxBreathingStudio({
     latestElapsedMsRef.current = 0;
     startedAtPerfRef.current = null;
     lastPhaseRef.current = null;
+    lastSpokenKeyRef.current = null;
     setElapsedMs(0);
     setStatus("IDLE");
     setSavedSession(null);
     setMoodAfter(null);
+    stopBreathVoiceGuidance();
     restoreOrStopStudioAudio();
   };
 
@@ -439,6 +486,10 @@ export function BoxBreathingStudio({
       onSelectAmbient={handleSelectAmbient}
       ambientVolume={volume}
       onVolumeChange={handleVolumeChange}
+      showVoiceGuidanceToggle
+      voiceGuidanceEnabled={voiceGuidanceEnabled}
+      onToggleVoiceGuidance={() => setVoiceGuidanceEnabled((v) => !v)}
+      voiceGuidanceSupported={supportsVoice}
       showGuidanceToggle
       soundCuesEnabled={soundCuesEnabled}
       onToggleSoundCues={() => setSoundCuesEnabled((v) => !v)}

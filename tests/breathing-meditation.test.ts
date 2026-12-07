@@ -16,6 +16,10 @@ import {
   AMBIENT_SOUND_PRESET_MAP,
   isValidAmbientSoundKind,
 } from "../src/lib/focus/ambient-presets";
+import {
+  getBreathCompletionVoicePrompt,
+  getBreathVoicePrompt,
+} from "../src/lib/focus/breathing-voice";
 import { buildAiSystemInstruction } from "../src/lib/analytics/ai-persona";
 
 describe("Box Breathing Meditation Engine & Ecosystem Integration", () => {
@@ -238,5 +242,61 @@ describe("Box Breathing Meditation Engine & Ecosystem Integration", () => {
     assert.ok(contextSource.includes("setAmbientSound"));
     assert.ok(focusDisplaySource.includes("AmbientSoundPopover"));
     assert.ok(miniWidgetSource.includes("AmbientSoundPopover"));
+  });
+
+  test("8. Panduan suara & hitung mundur Box Breathing mengeluarkan instruksi fase dan angka Indonesia presisi", () => {
+    // Detik awal tiap fase menyebutkan nama fase
+    assert.deepStrictEqual(getBreathVoicePrompt("INHALE", 4, 4), {
+      text: "Tarik napas",
+      isPhaseIntro: true,
+    });
+    assert.deepStrictEqual(getBreathVoicePrompt("HOLD_IN", 4, 4), {
+      text: "Tahan",
+      isPhaseIntro: true,
+    });
+    assert.deepStrictEqual(getBreathVoicePrompt("EXHALE", 8, 8), {
+      text: "Hembuskan",
+      isPhaseIntro: true,
+    });
+    assert.deepStrictEqual(getBreathVoicePrompt("HOLD_OUT", 4, 4), {
+      text: "Tahan",
+      isPhaseIntro: true,
+    });
+
+    // Detik berikutnya menghitung mundur sesuai angka di layar
+    assert.deepStrictEqual(getBreathVoicePrompt("INHALE", 3, 4), {
+      text: "tiga",
+      isPhaseIntro: false,
+    });
+    assert.deepStrictEqual(getBreathVoicePrompt("INHALE", 2, 4), {
+      text: "dua",
+      isPhaseIntro: false,
+    });
+    assert.deepStrictEqual(getBreathVoicePrompt("INHALE", 1, 4), {
+      text: "satu",
+      isPhaseIntro: false,
+    });
+    assert.deepStrictEqual(getBreathVoicePrompt("EXHALE", 7, 8), {
+      text: "tujuh",
+      isPhaseIntro: false,
+    });
+    assert.deepStrictEqual(getBreathVoicePrompt("EXHALE", 15, 16), {
+      text: "lima belas",
+      isPhaseIntro: false,
+    });
+    assert.strictEqual(getBreathVoicePrompt("INHALE", 0, 4), null);
+    assert.strictEqual(getBreathCompletionVoicePrompt(), "Sesi selesai. Napas normal.");
+
+    const studioSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/focus/BoxBreathingStudio.tsx"),
+      "utf8"
+    );
+    const popoverSource = fs.readFileSync(
+      path.join(process.cwd(), "src/components/focus/AmbientSoundPopover.tsx"),
+      "utf8"
+    );
+    assert.ok(studioSource.includes("speakBreathPhaseCountdown"));
+    assert.ok(studioSource.includes("stopBreathVoiceGuidance"));
+    assert.ok(popoverSource.includes("Panduan Suara &amp; Hitung Mundur"));
   });
 });
